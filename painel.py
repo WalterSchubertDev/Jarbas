@@ -41,7 +41,7 @@ class Panel(tk.Toplevel):
         self.items = self.db.facts()
         self.facts.update([(i,kind.title(),label,datetime.fromisoformat(updated).strftime("%d/%m/%Y"))
                            for i,kind,label,updated in self.items])
-        names = [n for n in ("Gmail","Agenda","ClickUp") if self.db.get("auth_"+n)]
+        names = [n for n in ("Gmail","Agenda","ClickUp","Loreto") if self.db.get("auth_"+n)]
         self.connected.configure(text="Conectados: " + (", ".join(names) or "nenhum"))
         self.mode.set(self.db.get("mode","normal"))
 
@@ -135,11 +135,28 @@ class Panel(tk.Toplevel):
     def disconnect(self):
         if self.pending:
             return
-        for name in ("Gmail","Agenda","ClickUp"):
+        for name in ("Gmail","Agenda","ClickUp","Loreto"):
             if self.db.get("auth_"+name) and self.confirm(f"Remover acesso local a {name}?"):
                 self.svc.disconnect(name)
         self.result.delete("1.0","end")
         self.refresh()
+
+    def barber(self):
+        from barbearia import contact, SHOP
+        name = simpledialog.askstring(SHOP,"Nome para a reserva no Loreto",parent=self)
+        if not name:
+            return
+        phone = simpledialog.askstring(SHOP,"Celular com DDD. O Jarbas enviará esses dados ao Loreto\n"
+                                       "somente após você confirmar um corte.",show="*",parent=self)
+        if not phone:
+            return
+        try:
+            self.svc.save("Loreto",contact(name,phone))
+        except ValueError as error:
+            self.say(str(error))
+            return
+        self.refresh()
+        self.say("Dados salvos. Experimente “Marque um corte de cabelo para sábado”.")
 
     def clickup(self):
         token = simpledialog.askstring("ClickUp","Token pessoal do ClickUp",show="*",parent=self)

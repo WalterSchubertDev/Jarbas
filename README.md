@@ -35,6 +35,16 @@ Em **Organizador e contas → Contas e tarefas**, conecte cada serviço separada
 
 Na conversa, **Minhas tarefas** lê as primeiras três tarefas abertas. **Quais são minhas tarefas programadas para amanhã?** considera tanto a data de início quanto a de vencimento. Sem data, **tarefas programadas** considera hoje em diante. Diga **leia todas** para ouvir a lista completa ou **mostre todas** para abrir o painel. **E amanhã?** mantém o tipo de consulta e troca a data.
 
+### Corte de cabelo no Loreto Barber Club
+
+Execute **instalar.ps1** para instalar o Playwright no ambiente do Jarbas. A integração usa o Edge ou o Chrome instalado no Windows. Em **Organizador e contas → Contas e tarefas → Barbearia**, informe o nome e o celular com DDD. Os dados ficam protegidos pelo Windows no banco local e podem ser removidos em **Desconectar**. Evite ditar o celular na conversa.
+
+1. Diga **Jarbas, quero marcar um corte de cabelo no sábado**. Ele consulta o [Loreto Barber Club](https://agendeonline.salonsoft.com.br/loretobarberclub) e lê os horários disponíveis. Você também pode pedir diretamente **Marque um corte de cabelo amanhã às 15h30**.
+2. Escolha um horário, por exemplo **às quinze e meia**. Confira a data, o profissional, o intervalo e o preço informado pela barbearia.
+3. Diga **confirmo** para reservar ou **não** para desistir. A proposta expira em 150 segundos. Só depois da confirmação o Jarbas confere novamente a oferta e preenche os dados no site. Se não conseguir verificar o resultado, consulte **Meus agendamentos** no site antes de repetir.
+
+O serviço é **Corte de cabelo** simples. A reserva não cria uma cópia no Google Agenda. Para remarcar, cancelar ou escolher outro serviço, use o site da barbearia.
+
 ### Gmail e Google Agenda
 
 1. Crie ou selecione um projeto no [Google Cloud](https://console.cloud.google.com/). Ative as APIs do Gmail e do Google Calendar que pretende usar. Configure o consentimento OAuth e inclua sua conta como usuário de teste se necessário.

@@ -78,7 +78,7 @@ def respond(history, request, reply, proposal=None):
 
 
 def propose(history, request, data, now):
-    old = history.proposal if data.get("opcao") in ("ajustar", "ajustar_hora", "ajustar_dia") else None
+    old = history.proposal if isinstance(history.proposal,Proposal) and data.get("opcao") in ("ajustar", "ajustar_hora", "ajustar_dia") else None
     title = old.title if old else (data.get("titulo") or "").strip()
     try:
         minutes = int(data.get("minutos",old.minutes if old else 30))
@@ -108,7 +108,7 @@ def propose(history, request, data, now):
 
 def answer_proposal(history, request):
     proposal = getattr(history,"proposal",None)
-    if not proposal or not isinstance(request,str):
+    if not isinstance(proposal,Proposal) or not isinstance(request,str):
         return
     text = re.sub(r"^jarbas ", "", normalize(request))
     text = re.sub(r"(?: (?:jarbas|por favor|obrigado))+$", "", text)

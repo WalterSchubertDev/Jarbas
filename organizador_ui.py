@@ -156,7 +156,7 @@ def build_panel(panel):
     panel.connected.pack(anchor="w",pady=(0,8))
     buttons(form,("Conectar Gmail",lambda:panel.google("Gmail")),
             ("Conectar Agenda",lambda:panel.google("Agenda")),
-            ("Conectar ClickUp",panel.clickup),("Desconectar",panel.disconnect,"danger"),height=32)
+            ("ClickUp",panel.clickup),("Barbearia",panel.barber),("Desconectar",panel.disconnect,"danger"),height=32)
     form = block(online)
     search,date = columns(form,2,(0,8))
     panel.filter = field(search,"Busca no Gmail")

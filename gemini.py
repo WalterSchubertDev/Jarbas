@@ -40,8 +40,11 @@ def client_for(key):
 def ask(question, history=None):
     from ferramentas import local, configure, perform, planning_query
     from compromissos import answer_proposal, WEEK
+    from barbearia import haircut_request
     from comandos import parse_command, apply_command, semantic_command, short_pause
     def control(request):
+        if result := haircut_request(history,request):
+            return result
         if result := answer_proposal(history, request):
             return result
         if hasattr(history,"store") and (query := planning_query(request, history)):

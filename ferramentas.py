@@ -40,7 +40,13 @@ def configure(history, schema):
     pending = ""
     if history.last_query:
         pending = f"Última consulta (apenas os filtros): {history.last_query!r}. Preserve tema e data em continuações.\n"
-    if history.proposal:
+    from barbearia import Haircut
+    if isinstance(history.proposal,Haircut):
+        pending = """
+Há uma consulta ao Loreto Barber Club em andamento. Transcreva a resposta fielmente em pedido.
+Não deduza confirmações. Use acao=nenhuma e controle=nenhum para respostas sobre o corte.
+"""
+    elif history.proposal:
         pending = """
 Há uma proposta de evento aguardando confirmação. Transcreva a resposta literalmente em pedido,
 sem transformar dúvidas, ruídos ou outras expressões em 'sim'. Para sim ou não, acao=nenhuma.
@@ -86,6 +92,7 @@ Perguntas sobre compromissos, reuniões ou o que tenho hoje usam acao=agenda, co
 buscar vazio. Por padrão faça um resumo falado. Use opcao=lista somente se o usuário pedir
 explicitamente para listar ou exibir os compromissos. Reserve abrir para abrir o site.
 evento propõe evento Google com titulo, quando, minutos de duração (padrão 30).
+Para reservar um corte no barbeiro, use acao=nenhuma. O aplicativo trata a transcrição.
 Não invente título ou horário. Se faltar, pergunte. Nunca afirme que já agendou.
 Para "nessa sexta", inclua hoje se hoje for sexta. Preserve o dia da semana no pedido.
 clickup lê tarefas abertas atribuídas ao usuário, quando opcional filtra dia do prazo.
