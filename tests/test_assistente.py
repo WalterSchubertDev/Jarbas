@@ -128,7 +128,8 @@ class VoiceTests(unittest.TestCase):
         root.withdraw()
         folder = self.enterContext(TemporaryDirectory())
         ui = Studio(root, Memory(Path(folder)/"teste.db"))
-        self.assertEqual(ui.name, "Neon")
+        self.assertEqual(ui.name, "Subsolo")
+        self.assertEqual((ui.hz.get(), ui.mix.get()), (73, 80))
 
         def fake_ask(q, history):
             history.append(("Oi", "Às ordens."))

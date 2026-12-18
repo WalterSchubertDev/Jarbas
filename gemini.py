@@ -1,6 +1,8 @@
 import io
 import os
 import json
+import re
+from html import unescape
 from datetime import datetime
 from functools import lru_cache
 import atexit
@@ -8,6 +10,17 @@ import atexit
 from dotenv import load_dotenv
 
 from voz import ROOT, save
+
+
+def spoken_text(text):
+    # Alguns clientes escapam o & em Markdown além de usar entidades HTML.
+    return re.sub(r"\\?&(?:[a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);",
+                  lambda m: unescape(m[0].lstrip("\\")),text)
+
+
+def internal_reply(text):
+    return bool(re.search(r"\b(?:a[cç][aã]o\s*=\s*nenhuma|controle\s*=\s*nenhum|"
+                          r"o aplicativo trata a transcri[cç][aã]o)\b",text,re.I))
 
 
 def api_key():
@@ -54,6 +67,8 @@ def ask(question, history=None):
                 return perform(history,local("pomodoro"),request)
             return apply_command(history,command,request)
 
+    if isinstance(question,str):
+        question = spoken_text(question)
     if result := control(question):
         return result
     if hasattr(history,"store") and not isinstance(question,str):
@@ -113,10 +128,12 @@ def ask(question, history=None):
     if history is None:
         return raw
     data = json.loads(raw)
-    reply = data["resposta"].strip()
-    request = question if isinstance(question, str) else data["pedido"].strip()
+    reply = spoken_text(data["resposta"].strip())
+    request = question if isinstance(question, str) else spoken_text(data["pedido"].strip())
     if result := control(request):
         return result
+    if hasattr(history,"store") and data.get("acao")=="barbearia":
+        return haircut_request(history,request,semantic=True)
     if hasattr(history,"store") and data.get("controle","nenhum") != "nenhum":
         command = semantic_command(request,data.get("controle"))
         if command:
@@ -138,6 +155,9 @@ def ask(question, history=None):
                    "Responda ao pedido atual em texto simples.")
         message = json.dumps({"registros": excerpts, "pedido_atual": request}, ensure_ascii=False)
         reply = generate(contents[:-1] + [types.UserContent(parts=[message])], prompt, {})
+    reply = spoken_text(reply)
+    if internal_reply(reply):
+        reply = "Não entendi o pedido. Pode reformular?"
     if not reply:
         raise ValueError("Resposta vazia do Gemini.")
     history.append((request, reply))
@@ -146,6 +166,7 @@ def ask(question, history=None):
 
 def context(history, budget=64000):
     """Mantém a abertura e as trocas mais recentes em sessões muito longas."""
+    history = [turn for turn in history if not internal_reply(spoken_text(turn[1]))] if history else []
     if not history:
         return []
     first = history[0]

@@ -206,7 +206,7 @@ def build(app):
         return scale
     app.hz = slider("Portadora",60,240," Hz")
     app.mix = slider("Vocoder",0,100,"%")
-    app.choose("Neon")
+    app.choose(app.name)
 
 
 def history_window(app):

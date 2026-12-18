@@ -180,15 +180,16 @@ def requested_hour(request):
     return f"{hour:02d}:{30 if half else int(minute or 0):02d}"
 
 
-def haircut_request(history,request):
+def haircut_request(history,request,*,semantic=False):
     if not isinstance(request,str) or not hasattr(history,"store"):
         return
     cmd = re.sub(r"^(?:jarbas |por favor )+","",normalize(request))
     cmd = re.sub(r"(?: (?:jarbas|por favor|obrigado))+$","",cmd)
     pending = history.proposal if isinstance(history.proposal,Haircut) else None
-    subject = re.search(r"\b(?:corte de cabelo|cortar (?:o |meu |o meu )?cabelo|barbearia|barbeiro|loreto)\b",cmd)
-    intent = re.search(r"\b(?:agend\w*|marc\w*|marque|reserv\w*|horarios?|vagas?|disponibilidade|quero|preciso)\b",cmd)
-    if not pending and not (subject and (intent or cmd in ("corte de cabelo","barbeiro","barbearia","cortar o cabelo"))):
+    subject = re.search(r"\b(?:corte de cabelo|cortar (?:o |meu |o meu )?cabelo|barbearia|barbeiro|barbeto|loreto)\b",cmd)
+    intent = re.search(r"\b(?:agend\w*|marc\w*|marque|reserv\w*|horarios?|vagas?|disponibilidade|"
+                       r"disponive(?:l|is)|encaixe|livre|quero|preciso|da uma olhada|tem como|da pra|consigo)\b",cmd)
+    if not semantic and not pending and not (subject and (intent or cmd in ("corte de cabelo","barbeiro","barbearia","cortar o cabelo"))):
         return
     def reply(message,proposal=None):
         return respond(history,request,message,proposal)
@@ -196,7 +197,7 @@ def haircut_request(history,request):
     if pending and (pending.used or monotonic() >= pending.expires):
         return reply("A proposta anterior não está mais ativa. Consulte os horários novamente.")
     if re.match(r"^(?:nao|cancel[ae]r?|desisti|desisto|deixa pra la)\b",cmd):
-        return reply("Não fiz nenhuma nova reserva.") if pending else None
+        return reply("Não fiz nenhuma nova reserva.") if pending or semantic else None
     if re.search(r"\b(?:cancelar|remarcar|desmarcar|nao|alarme|lembrete|google agenda|barba|sobrancelha)\b",cmd):
         return reply("No Loreto, consigo consultar horários e reservar apenas o corte de cabelo simples.")
     yes = re.fullmatch(r"(?:sim )?(?:sim|confirmo|pode (?:marcar|reservar|agendar|confirmar)|pode sim|pode|confirmado)",cmd)
@@ -204,7 +205,7 @@ def haircut_request(history,request):
     if cancel and cancel.is_set():
         raise InterruptedError()
     try:
-        if pending and yes and pending.details:
+        if pending and yes and pending.details and not semantic:
             pending.used = True
             profile = Services(Agenda(history.store)).read("Loreto")
             result = visit(pending,profile,cancel)
@@ -218,6 +219,10 @@ def haircut_request(history,request):
                 day = resolve_day(request,today,today)
             hour = requested_hour(request)
             if not subject and not has_date and not hour and not yes and cmd not in ("repita","quais horarios","o primeiro","o ultimo"):
+                if semantic:
+                    if pending and pending.day:
+                        return reply("Qual horário você prefere para o corte no Loreto?",pending)
+                    return reply("Para qual dia consulto os horários no Loreto?",Haircut(None))
                 return
             if not day:
                 return reply("Para qual dia consulto o corte de cabelo no Loreto?",Haircut(None,time=hour))

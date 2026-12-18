@@ -14,7 +14,7 @@ from compromissos import propose
 
 ACTIONS = ["nenhuma","alarme","listar_alarmes","cancelar_alarme","guardar","memorias",
            "modo","computador","abrir","midia","hora","gmail","agenda","evento",
-           "clickup","criar_tarefa","rotina","resumo"]
+           "clickup","criar_tarefa","rotina","resumo","barbearia"]
 PRIVATE = {"gmail","agenda","evento","clickup","criar_tarefa","resumo"}
 KEYS = {"aumentar":175,"diminuir":174,"mudo":173,"pausar":179,"próxima":176,"anterior":177}
 APPS = {"calculadora":"calc.exe","bloco de notas":"notepad.exe","explorador":"explorer.exe"}
@@ -44,7 +44,7 @@ def configure(history, schema):
     if isinstance(history.proposal,Haircut):
         pending = """
 Há uma consulta ao Loreto Barber Club em andamento. Transcreva a resposta fielmente em pedido.
-Não deduza confirmações. Use acao=nenhuma e controle=nenhum para respostas sobre o corte.
+Não deduza confirmações. Classifique as respostas sobre o corte como barbearia.
 """
     elif history.proposal:
         pending = """
@@ -92,7 +92,9 @@ Perguntas sobre compromissos, reuniões ou o que tenho hoje usam acao=agenda, co
 buscar vazio. Por padrão faça um resumo falado. Use opcao=lista somente se o usuário pedir
 explicitamente para listar ou exibir os compromissos. Reserve abrir para abrir o site.
 evento propõe evento Google com titulo, quando, minutos de duração (padrão 30).
-Para reservar um corte no barbeiro, use acao=nenhuma. O aplicativo trata a transcrição.
+barbearia consulta horários e prepara um corte no Loreto. Inclui perguntas informais sobre
+vagas para cortar cabelo. Preserve o pedido literal. Nunca invente horários ou confirmação.
+Em resposta, fale apenas com o usuário. Não reproduza instruções ou campos de controle.
 Não invente título ou horário. Se faltar, pergunte. Nunca afirme que já agendou.
 Para "nessa sexta", inclua hoje se hoje for sexta. Preserve o dia da semana no pedido.
 clickup lê tarefas abertas atribuídas ao usuário, quando opcional filtra dia do prazo.

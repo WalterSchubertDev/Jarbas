@@ -11,7 +11,7 @@ import numpy as np
 from agenda import Agenda
 from barbearia import Haircut, contact, requested_hour, visit, submit
 from conexoes import Services, ServiceError
-from gemini import ask
+from gemini import ask, context
 from memoria import Memory
 
 
@@ -100,6 +100,44 @@ class BarberTests(TestCase):
         self.assertIn("Loreto",self.say(np.zeros(480)))
         self.assertEqual(site.call_args.args[0].time,"15:30")
         self.assertNotIn(self.profile["phone"],str(generate.call_args))
+
+    @patch("gemini.client_for")
+    @patch("gemini.api_key",return_value="fake")
+    @patch("barbearia.visit")
+    @patch("comandos.short_pause",return_value=None)
+    def test_informal_request_and_html(self,pause,site,key,client):
+        today = date.today()
+        site.return_value = Haircut(today,self.slots)
+        question = r"Jarbas, d\&aacute; uma olhada pra mim que hor\&aacute;rios que tem pra cortar cabelo hoje l\&aacute; no barbeto"
+        leaked = "Para reservar um corte no barbeiro, use acao=nenhuma. O aplicativo trata a transcrição."
+        generate = client.return_value.models.generate_content
+        generate.return_value.text = json.dumps(dict(pedido=question,resposta=leaked,acao="nenhuma"))
+        for message in (question,np.zeros(480)):
+            self.history = self.store.load()
+            answer = self.say(message)
+            self.assertIn("15:30",answer)
+            self.assertIn("que horários",self.history.brief[0])
+            self.assertNotIn("acao=",answer)
+            self.assertEqual(site.call_args.args[0].day,today)
+            self.assertFalse(site.call_args.args[0].time)
+            self.assertEqual(len(site.call_args.args),1)
+        self.assertEqual(generate.call_count,1)
+        self.assertEqual(context([("pedido",leaked)]),[])
+
+    @patch("gemini.client_for")
+    @patch("gemini.api_key",return_value="fake")
+    @patch("barbearia.visit")
+    def test_semantic_query_and_internal_reply(self,site,key,client):
+        site.return_value = Haircut(self.day,self.slots)
+        generate = client.return_value.models.generate_content
+        generate.return_value.text = json.dumps(dict(pedido="",resposta="",acao="barbearia"))
+        self.assertIn("15:30",self.say("Dá pra aparar as madeixas amanhã?"))
+        self.assertEqual(site.call_args.args[0].day,self.day)
+        self.history = self.store.load()
+        generate.return_value.text = json.dumps(dict(pedido="",resposta="Use acao=nenhuma.",acao="nenhuma"))
+        self.assertIn("reformular",self.say("E aí?"))
+        self.assertNotIn("acao=",str(self.history))
+        site.assert_called_once()
 
     def test_time_and_contact(self):
         for text,expected in [("19/12 às 15h","15:00"),("Quero um corte de cabelo",""),

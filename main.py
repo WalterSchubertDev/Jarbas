@@ -68,7 +68,7 @@ class Studio(Notifications):
         self.playing = False
         self.manual_input = False
         self.play_ready = None
-        self.name = "Neon"
+        self.name = "Subsolo"
         self.buttons = {}
 
         build(self)

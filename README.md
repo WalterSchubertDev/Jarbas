@@ -93,7 +93,7 @@ Para iniciar com o microfone desligado ou ver erros no console, execute `.\.venv
 - **Pausar escuta** desliga o modo contínuo e descarta o áudio pendente. É possível abrir o organizador, trocar de janela, usar o histórico ou digitar uma pergunta sem desligar a escuta.
 - **Interromper** descarta a resposta pendente ou para a fala. No modo contínuo, volta a aguardar o próximo chamado. Uma consulta já enviada pode consumir cota.
 - Acima de aproximadamente 64 mil caracteres, o Gemini recebe a primeira troca e as mais recentes. O histórico local continua completo.
-- **Neon** é o padrão com acorde maior com sétima maior, 147 Hz e 93% de efeito. **Clássica** usa o eSpeak NG brasileiro com pouca variação de tom. Os controles de vocoder ficam desabilitados nessa voz.
+- **Subsolo** é a voz padrão, com portadora de 73 Hz e 80% de efeito. **Clássica** usa o eSpeak NG brasileiro com pouca variação de tom. Os controles de vocoder ficam desabilitados nessa voz.
 - Para experimentar vozes, digite uma frase, selecione o preset e clique em **Ouvir frase**. Salvar WAV exporta o texto do campo com os ajustes atuais. A última síntese fica em memória.
 - Para encerrar, feche a janela. Não abra duas instâncias usando o mesmo microfone.
 
