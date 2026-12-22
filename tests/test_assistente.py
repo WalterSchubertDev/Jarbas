@@ -26,6 +26,15 @@ def blocks(text):
 
 
 class VoiceTests(unittest.TestCase):
+    def test_jarbar_alias(self):
+        self.assertTrue(calls_jarbas("oi jarbar"))
+        self.assertFalse(calls_jarbas("bar"))
+        for text,expected in [("Jarbar",True),("bar",False),("barba",False)]:
+            detector = Detector()
+            detector.matcher.samples = []
+            with self.subTest(text=text):
+                self.assertEqual(capture(blocks(text),detector,lambda _:None) is not None,expected)
+
     def test_calibration(self):
         from classica import classic
 
@@ -117,8 +126,8 @@ class VoiceTests(unittest.TestCase):
             self.assertGreater(len(audio), rate / 2)
             self.assertGreater(audio.std(), .01)
 
-    @patch("main.render", return_value=np.zeros(480))
-    @patch("main.speech", return_value=(16000,np.zeros(480)))
+    @patch("fala.render", return_value=np.zeros(480))
+    @patch("fala.speech", return_value=(16000,np.zeros(480)))
     @patch("main.api_key", return_value="teste")
     @patch("main.Playback.play", return_value=True)
     @patch("main.ask")

@@ -17,8 +17,23 @@ class InterfaceTests(unittest.TestCase):
         self.root.geometry("910x650+0+0")
         self.root.update()
 
+    def test_diagnostics(self):
+        ui = self.app
+        ui.diagnostics()
+        ui.events.put(("performance","Primeiro áudio   530 ms"))
+        ui.process_events()
+        self.root.update()
+        self.assertEqual(ui.performance_text.get(),"Primeiro áudio   530 ms")
+        self.assertTrue(ui.performance_win.winfo_viewable())
+        self.assertFalse(ui.entry.winfo_viewable())
+
     def test_draft(self):
         ui = self.app
+        self.assertFalse(ui.entry.winfo_viewable())
+        self.assertFalse(ui.device.winfo_viewable())
+        ui.chat_button.invoke()
+        self.root.update()
+        self.assertTrue(ui.entry.winfo_viewable())
         ui.entry.focus_force()
         ui.entry.insert("end","Minha mensagem")
         with patch.object(ui,"run") as run:
@@ -34,6 +49,16 @@ class InterfaceTests(unittest.TestCase):
         ui.events.put(("reply",ui.history))
         ui.process_events()
         self.assertIn("Resposta",ui.chat.get("1.0","end"))
+        self.assertIn("Minha mensagem",ui.entry.get("1.0","end"))
+        ui.audio_button.invoke()
+        self.root.update()
+        self.assertFalse(ui.entry.winfo_viewable())
+        self.assertTrue(ui.device.winfo_viewable())
+        self.assertLessEqual(ui.device.master.winfo_reqheight(),ui.device.master.winfo_height())
+        ui.audio_button.invoke()
+        self.root.update()
+        self.assertFalse(ui.device.winfo_viewable())
+        ui.chat_button.invoke()
         self.assertIn("Minha mensagem",ui.entry.get("1.0","end"))
 
     def test_compact(self):

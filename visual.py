@@ -214,7 +214,7 @@ def editor(parent,height=4,readonly=False):
 _angle = np.linspace(0,2*np.pi,181)
 _layers = np.linspace(0,1,37)[:,None]
 _rays = np.stack((np.cos(_angle),np.sin(_angle)),axis=-1)
-_rest = .49 + .29*_layers + .083*np.sin(3*_angle+4*_layers) + .045*np.cos(5*_angle-3*_layers)
+_rest = .53 + .34*_layers
 
 
 class WaveMotion:
@@ -253,15 +253,24 @@ def orb_image(size, level=0., bands=None, phase=0.):
             + .065*high*np.cos(11*a-5*t+1.6*phase))
     mix = 1-(1-level)**3
     radius = (1-mix)*_rest + mix*wave
-    radius *= (.51+.49*level**.65)/max(.94,radius.max()+.025)
+    radius *= (.46+.54*level**.65)/max(.94,radius.max()+.025)
     curves = c + c*radius[:,:,None]*_rays
     lines = Image.new("RGBA",(n,n))
     draw = ImageDraw.Draw(lines)
-    for j,curve in enumerate(curves):
+    # Pinte os anéis principais por último para não apagá-los na transição.
+    for j in sorted(range(len(curves)),key=lambda i:i%4==0):
+        curve = curves[j]
         color = tuple(min(255,int(x+(y-x)*j/(len(curves)-1)+level*30))
                       for x,y in zip((150,133,255),(55,240,199)))
+        # As linhas intermediárias aparecem conforme o círculo se abre.
+        if j%4:
+            if not mix:
+                continue
+            color += (int(255*mix),)
+        elif mix<1:
+            draw.line(curve.ravel().tolist(),color+(int(255*(1-mix)),),width=2)
         draw.line(curve.ravel().tolist(),color,width=1)
-    out = Image.new("RGB",(size,size),PANEL)
+    out = Image.new("RGB",(size,size),BG)
     lines = lines.resize((size,size), Image.Resampling.BILINEAR)
     glow = lines.resize((size//2,size//2),Image.Resampling.BOX).filter(ImageFilter.GaussianBlur(size*.018))
     for layer in (glow.resize((size,size),Image.Resampling.BILINEAR),lines):

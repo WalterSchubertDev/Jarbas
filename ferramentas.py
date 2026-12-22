@@ -10,11 +10,14 @@ import win32api
 from agenda import Agenda, KINDS, MODES, REPEAT, describe
 from conexoes import Services, ServiceError, calendar_brief
 from comandos import normalize
+from lembretes import WAKE, reminder_request
+from detalhes import Result, active_result, field_requested, follow_up, weather_detail
 from compromissos import propose
+from desempenho import measured
 
 ACTIONS = ["nenhuma","alarme","listar_alarmes","cancelar_alarme","guardar","memorias",
            "modo","computador","abrir","midia","hora","gmail","agenda","evento",
-           "clickup","criar_tarefa","rotina","resumo","barbearia"]
+           "clickup","criar_tarefa","rotina","resumo","barbearia","clima","detalhe"]
 PRIVATE = {"gmail","agenda","evento","clickup","criar_tarefa","resumo"}
 KEYS = {"aumentar":175,"diminuir":174,"mudo":173,"pausar":179,"próxima":176,"anterior":177}
 APPS = {"calculadora":"calc.exe","bloco de notas":"notepad.exe","explorador":"explorer.exe"}
@@ -28,7 +31,7 @@ def configure(history, schema):
     props["acao"] = {"type":"STRING","enum":ACTIONS}
     schema["required"].append("acao")
     props["controle"] = {"type":"STRING","enum":[
-        "nenhum","privacy","wake","continuous","timed","hide","show","repeat",
+        "nenhum","privacy","wake","pause","continuous","timed","hide","show","repeat",
         "history","organizer","online","facts","alarms","routines","help","exit",
         "Neon","Disco","Subsolo","Circuito","Original","Clássica"]}
     schema["required"].append("controle")
@@ -40,6 +43,17 @@ def configure(history, schema):
     pending = ""
     if history.last_query:
         pending = f"Última consulta (apenas os filtros): {history.last_query!r}. Preserve tema e data em continuações.\n"
+    if active_result(history):
+        pending += f"""
+Assunto atual: {history.result.source}. Para uma pergunta sobre os resultados anteriores,
+use acao=detalhe, controle=nenhum e buscar vazio. Não repita a consulta inteira.
+Em opcao use horario, inicio, fim, duracao, quantidade, nivel, chuva, temperatura, sensacao,
+minima, maxima, status, remetente, assunto ou item. Se houver posição explícita use id
+começando em 1. Só preencha titulo se o usuário citou o nome do item neste pedido.
+Para interpretar ou explicar o que foi dito, responda apenas à dúvida com acao=nenhuma,
+usando os fatos visíveis na conversa. Nunca invente dados privados. Para um novo dia,
+novo assunto ou atualização explícita, consulte a ferramenta adequada.
+"""
     from barbearia import Haircut
     if isinstance(history.proposal,Haircut):
         pending = """
@@ -62,7 +76,8 @@ Preserve as palavras exatas em pedido. Classifique a intenção de controle do J
 no campo controle. Use nenhum para conversa geral, outras ferramentas, perguntas
 explicativas e ordens negadas. Para um controle use acao=nenhuma e buscar vazio.
 Nunca prometa mudar um modo sem preencher controle. Se o alvo for ambíguo, pergunte.
-privacy: parar totalmente de ouvir, pausar a escuta ou simplesmente "desligue".
+privacy: pedido explícito de privacidade ou de cortar totalmente a captura do microfone.
+pause: desligar a escuta ativa, pausar a conversa, parar de ouvir ou simplesmente "desligue".
 wake: aguardar só o nome, voltar para a espera ou terminar o papo.
 continuous: pedido explícito de conversar sem precisar repetir o nome.
 timed: voltar à janela curta de 15 segundos. hide: ocultar na bandeja.
@@ -84,8 +99,14 @@ Para ações preencha resposta com um texto breve. O programa fornece o resultad
 Use titulo para o conteúdo, quando em AAAA-MM-DDTHH:MM local. Para alarmes relativos
 use segundos inteiros em vez de quando. Se só houver hora, use a próxima ocorrência.
 alarme inclui timer e lembrete local, opcao em {REPEAT}. listar_alarmes ou cancelar_alarme por id.
+Pedidos para acordar ou despertar usam alarme, titulo="Hora de acordar". Para "me acorde
+daqui a vinte minutos" use segundos=1200. O Jarbas lê o título em voz alta quando tocar.
+Lembretes em horário marcado são alarmes locais, salvo pedido explícito de evento no Google.
 guardar apenas quando solicitado, opcao em {KINDS}, titulo contém o fato completo. memorias lista.
 modo opcao em {MODES}. computador consulta CPU/RAM. hora informa horário.
+clima consulta tempo, temperatura, probabilidade de chuva e avisos do INMET para Porto Alegre,
+cidade padrão do usuário. Use quando para indicar o dia, por padrão hoje. Para outras cidades
+informe que esta consulta só cobre Porto Alegre. Nunca invente previsões ou avisos.
 abrir opcao em {list(APPS)+list(SITES)}. midia opcao em {list(KEYS)}. rotina inicia trabalho.
 gmail lista não lidos, titulo opcional é filtro de busca Gmail. agenda consulta um dia (padrão hoje).
 Perguntas sobre compromissos, reuniões ou o que tenho hoje usam acao=agenda, controle=nenhum,
@@ -114,6 +135,8 @@ def planning_query(text, history):
     if "tarefa" in cmd:
         cmd = re.sub(r" (?:do|no) click ?up\b", "", cmd)
     previous = history.last_query
+    if previous and previous["acao"]=="clima":
+        previous = None
     date = re.search(r"\b(hoje|amanha|do dia)$",cmd)
     day = (datetime.now().date()+timedelta(days=int(cmd.endswith("amanha")))).isoformat()
     if previous and cmd in ("hoje","amanha","para amanha","pra amanha","para hoje","pra hoje"):
@@ -174,31 +197,40 @@ def local(text):
     m = re.fullmatch(r"(?:timer|alarme)(?: de| em)? (\d+) (segundos?|minutos?|horas?)",cmd)
     if m:
         return dict(acao="alarme",titulo="Timer",segundos=int(m[1])*dict(s=1,m=60,h=3600)[m[2][0]])
-    m = re.fullmatch(r"(?:me lembre de|lembrar) (.+?) (?:daqui a|em) (\d+) (segundos?|minutos?|horas?)[.!]?",text.strip(),re.I)
-    if m:
-        return dict(acao="alarme",titulo=m[1],segundos=int(m[2])*dict(s=1,m=60,h=3600)[m[3][0].lower()])
+    return reminder_request(text)
 
 
-def execute(db, data, confirm, now=None, *, brief=False):
+def execute(db, data, confirm, now=None, *, brief=False, results=None):
     now = now or datetime.now()
-    service = Services(db)
+    service = Services(db,results)
     action = data["acao"]
     title = (data.get("titulo") or "").strip()
     opt = (data.get("opcao") or "").strip().lower()
     value = data.get("quando")
-    when = datetime.fromisoformat(value) if value and action in ("alarme","agenda","evento","clickup","criar_tarefa","resumo") and not (action=="alarme" and data.get("segundos")) else None
+    when = datetime.fromisoformat(value) if value and action in ("alarme","agenda","evento","clickup","criar_tarefa","resumo","clima") and not (action=="alarme" and data.get("segundos")) else None
     if when and when.tzinfo:
         when = when.astimezone().replace(tzinfo=None)
+    if action == "clima":
+        from clima import weather
+        return weather(when.date() if when else None,results=results)
     if action == "hora":
         return f"Agora são {now:%H:%M}."
     if action == "listar_alarmes":
-        return "\n".join(map(describe,db.alarms()[:12])) or "Sem alarmes pendentes."
+        alarms = db.alarms()[:12]
+        if results is not None:
+            results["alarmes"] = [dict(title=r[2],start=datetime.fromisoformat(r[1])) for r in alarms]
+        return "\n".join(map(describe,alarms)) or "Sem alarmes pendentes."
     if action == "alarme":
         if data.get("segundos"):
             when = now + timedelta(seconds=int(data["segundos"]))
         if not when:
             return "Para quando devo programar o aviso?"
-        return "Alarme programado. " + describe(db.schedule(title or "Alarme",when,opt or REPEAT[0],now))
+        row = db.schedule(title or "Alarme",when,opt or REPEAT[0],now)
+        if results is not None:
+            results["alarmes"] = [dict(title=row[2],start=when)]
+        if title == WAKE:
+            return f"Vou te acordar em {when:%d/%m}, às {when:%H:%M}."
+        return "Alarme programado. " + describe(row)
     if action == "cancelar_alarme":
         for row in db.alarms():
             if row[0] == data.get("id"):
@@ -241,6 +273,8 @@ def execute(db, data, confirm, now=None, *, brief=False):
         day = (when or now).date()
         if opt=="lista_completa":
             events, more = service.calendar_items(day,True)
+            if results is not None:
+                results["agenda"] = [dict(title=t,start=s,end=e) for s,e,t in events]
             alarms = service.alarm_brief(day)
             speech = calendar_brief(events,day,now,more,True)
             panel = service.calendar_list(events,more)
@@ -278,8 +312,17 @@ def execute(db, data, confirm, now=None, *, brief=False):
     return "Preciso de mais detalhes para executar essa ação."
 
 
+@measured("Ferramentas")
 def perform(history, data, request):
     action = data["acao"]
+    if action=="detalhe":
+        answer = follow_up(history,request,data)
+        if answer:
+            return answer
+        answer = "Não consegui identificar esse detalhe. De qual consulta você está falando?"
+        history.append(("[Consulta externa]", "Pedido de esclarecimento."))
+        history.brief = (request,answer)
+        return answer
     query = action in ("agenda","clickup","resumo")
     if query:
         cmd = normalize(request)
@@ -290,14 +333,30 @@ def perform(history, data, request):
                                                or re.search(r"\b(?:programad|agendad)",cmd))
         data = dict(data,opcao=mode,scheduled=scheduled)
     brief = query and mode != "lista"
+    if ((query and mode in ("todos","lista","lista_completa")) or
+            re.search(r"\b(?:atualiz\w*|consult\w* novamente|de novo|agora mesmo)\b",normalize(request))):
+        for service in {"agenda":["Agenda"],"clickup":["ClickUp"],"gmail":["Gmail"],
+                        "resumo":["Agenda","ClickUp"]}.get(action,[]):
+            history.store.read_cache.clear(service)
+        if action=="clima":
+            from clima import refresh_weather
+            refresh_weather()
     now = datetime.now()
     filters = None
+    results = {}
+    index = None
     if getattr(history,"cancel",None) and history.cancel.is_set():
         raise InterruptedError()
     try:
         if action == "evento":
             return propose(history, request, data, now)
-        reply = execute(Agenda(history.store), data, getattr(history,"confirm",lambda _:False), now, brief=brief)
+        reply = execute(Agenda(history.store), data, getattr(history,"confirm",lambda _:False), now, brief=brief,results=results)
+        if "clima" in results:
+            cmd = normalize(request)
+            key = field_requested(cmd)
+            if key and re.search(r"\b(?:aviso|alerta|inmet|tempestade|temporal)\b",cmd):
+                detail,index = weather_detail(results["clima"],cmd,key,None)
+                reply = detail or reply
         if query:
             day = data.get("quando") or (None if action=="clickup" else now.date().isoformat())
             filters = dict(acao=action,quando=day,scheduled=scheduled)
@@ -316,7 +375,13 @@ def perform(history, data, request):
         history.private = reply
     else:
         history.append((request,reply))
-    if filters:
+    if action=="clima":
+        filters = dict(acao="clima",quando=data.get("quando"))
+    history.result = None
+    if results:
+        source = action if action in results else next(iter(results))
+        history.result = Result(results,source,index)
+    if results or filters:
         history.last_query = filters
         history.query_turn = len(history)
     return reply

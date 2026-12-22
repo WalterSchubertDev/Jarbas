@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 from scipy import signal
@@ -23,10 +24,14 @@ def engine():
     return PiperVoice.load(str(ROOT / "models/pt_BR-faber-medium.onnx"))
 
 
+_synthesis = Lock()
+
+
 @lru_cache(maxsize=1)
 def speech(text):
-    voice = engine()
-    chunks = [c.audio_float_array for c in voice.synthesize(text)]
+    with _synthesis:
+        voice = engine()
+        chunks = [c.audio_float_array for c in voice.synthesize(text)]
     if not chunks:
         raise ValueError("Digite uma frase com palavras.")
     return voice.config.sample_rate, np.concatenate(chunks).astype(float)
@@ -34,6 +39,14 @@ def speech(text):
 
 def rms(x):
     return np.sqrt(np.mean(x*x)) + 1e-9
+
+
+@lru_cache(maxsize=8)
+def filters(rate,bands):
+    smooth = signal.butter(2, 42, fs=rate, output="sos")
+    edges = np.geomspace(75, min(8500, rate*.46), bands+1)
+    return smooth, [signal.butter(2,[lo,hi],"bandpass",fs=rate,output="sos")
+                    for lo,hi in zip(edges,edges[1:])]
 
 
 def render(x, rate, preset, mix=None, hz=None):
@@ -45,11 +58,9 @@ def render(x, rate, preset, mix=None, hz=None):
     carrier = sum(2 * ((t * (hz or freq) * 2**(n/12)) % 1) - 1 for n in notes)
     # Ruído ajuda a articular S, F e outras consoantes sem tom definido.
     carrier += np.random.default_rng(42).normal(0, .085, len(t))
-    edges = np.geomspace(75, min(8500, rate*.46), bands+1)
-    smooth = signal.butter(2, 42, fs=rate, output="sos")
+    smooth,bank = filters(rate,bands)
     out = np.zeros_like(t)
-    for lo, hi in zip(edges, edges[1:]):
-        filt = signal.butter(2, [lo, hi], "bandpass", fs=rate, output="sos")
+    for filt in bank:
         mod = signal.sosfilt(filt, x)
         env = signal.sosfilt(smooth, abs(mod))
         tone = signal.sosfilt(filt, carrier)

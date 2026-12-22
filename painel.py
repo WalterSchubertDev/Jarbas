@@ -89,6 +89,11 @@ class Panel(tk.Toplevel):
         for key,value in nums.items():
             self.db.set(key,value)
         self.db.set("proactive",int(self.proactive.get()))
+        self.db.set("weather_alerts",int(self.weather_alerts.get()))
+        self.db.set("listen_sounds",int(self.listen_sounds.get()))
+        self.app.listen_sounds = self.listen_sounds.get()
+        if not self.app.listen_sounds:
+            self.app.cues.close()
         self.db.set("mode",self.mode.get())
         self.say("Rotinas atualizadas.")
 

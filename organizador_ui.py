@@ -2,7 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 from datetime import datetime,timedelta
 
-from agenda import KINDS, MODES, REPEAT
+from agenda import CALENDAR_ALERTS, KINDS, MODES, REPEAT
 from visual import (BG, PANEL, MUTED, INK, MINT, VIOLET, Button, buttons, card, editor,
                     font, frame, label, row, window)
 
@@ -134,9 +134,11 @@ def build_panel(panel):
 
     form = block(alarm)
     panel.title_box = field(form,"Lembrete","Alarme")
-    date,recur = columns(form,2,(12,14))
+    date,recur,calendar = columns(form,3,(12,14))
     panel.when = field(date,"Data e hora   ·   DD/MM/AAAA HH:MM",default)
     panel.repeat = field(recur,"Repetição",REPEAT[0],REPEAT)
+    panel.calendar_alert = field(calendar,"Avisar • Google Agenda",panel.db.get("calendar_alert","No início"),tuple(CALENDAR_ALERTS))
+    panel.calendar_alert.bind("<<ComboboxSelected>>",lambda _:panel.db.set("calendar_alert",panel.calendar_alert.get()))
     buttons(form,("Programar",panel.schedule,"main","\ue710"),
             ("Timer de 5 min",lambda:panel.schedule(5)),
             ("Timer de 25 min",lambda:panel.schedule(25)))
@@ -179,6 +181,11 @@ def build_panel(panel):
     form = block(prefs)
     panel.proactive = tk.BooleanVar(value=panel.db.get("proactive")=="1")
     ttk.Checkbutton(form,text="Sugerir pausas, projetos e resumo do dia",variable=panel.proactive).pack(anchor="w")
+    panel.weather_alerts = tk.BooleanVar(value=panel.db.get("weather_alerts","1")=="1")
+    panel.listen_sounds = tk.BooleanVar(value=panel.db.get("listen_sounds","1")=="1")
+    switches = row(form)
+    ttk.Checkbutton(switches,text="Chuva e INMET • Porto Alegre",variable=panel.weather_alerts).pack(side="left")
+    ttk.Checkbutton(switches,text="Sons de escuta",variable=panel.listen_sounds).pack(side="right")
     fields = columns(form,2,(9,0))+columns(form,2,(8,10))
     panel.options = {k:field(box,title,panel.db.get(k,default)) for box,(k,title,default) in zip(fields,[
         ("start","A partir da hora","8"),("end","Até a hora","23"),

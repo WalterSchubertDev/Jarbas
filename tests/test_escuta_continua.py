@@ -78,6 +78,45 @@ class ContinuousTests(unittest.TestCase):
         self.assertFalse(self.ui.automatic)
         self.assertFalse(self.ui.confirm_listening)
 
+    @patch("avisos.winsound.MessageBeep")
+    @patch("main.Playback.play",return_value=True)
+    @patch("main.speech",return_value=(16000,np.zeros(480)))
+    @patch("main.render",return_value=np.zeros(480))
+    def test_spoken_alarm_and_resume(self,render,speech,play,beep):
+        from datetime import datetime,timedelta
+        self.ui.switch()
+        self.wait(lambda:self.ui.waiting)
+        now = datetime.now()
+        self.ui.agenda.schedule("Hora de acordar",now,now=now-timedelta(seconds=1))
+        self.wait(lambda:play.called and not self.ui.busy)
+        self.assertIn("hora de acordar",speech.call_args.args[0].lower())
+        self.assertEqual(render.call_args.args[2],"Subsolo")
+        self.assertIsNone(self.ui.listener)
+        self.assertFalse(self.ui.history)
+        self.assertTrue(beep.called)
+        next(b for b in self.ui.alert.winfo_children() if isinstance(b,tk.Button) and b["text"]=="Adiar 5 min").invoke()
+        self.wait(lambda:self.ui.waiting)
+        self.assertFalse(self.ui.agenda.due(datetime.now()))
+        self.assertTrue(self.ui.agenda.alarms())
+
+    @patch("avisos.winsound.MessageBeep")
+    @patch("main.Playback.play",return_value=True)
+    @patch("main.speech",return_value=(16000,np.zeros(480)))
+    @patch("main.render",return_value=np.zeros(480))
+    @patch("lembretes.Services.calendar_range")
+    def test_calendar_voice(self,calendar,render,speech,play,beep):
+        from datetime import datetime
+        self.ui.agenda.set("mode","normal")
+        self.ui.agenda.set("auth_Agenda","fake")
+        calendar.return_value = ([dict(id="teste",summary="Reunião semanal",
+                                   start={"dateTime":datetime.now().astimezone().isoformat()})],False)
+        self.wait(lambda:play.called and not self.ui.busy)
+        self.assertIn("Reunião semanal começa agora",speech.call_args.args[0])
+        self.assertFalse(self.ui.history)
+        next(b for b in self.ui.alert.winfo_children() if isinstance(b,tk.Button) and b["text"]=="Concluir").invoke()
+        self.assertIsNone(self.ui.calendar_watch.due(datetime.now()))
+        self.assertFalse(self.ui.agenda.alarms())
+
     def test_windows_test_and_pause(self):
         app = self.ui
         app.switch()
@@ -103,6 +142,40 @@ class ContinuousTests(unittest.TestCase):
         self.assertFalse(app.automatic)
         self.assertIsNone(app.listener)
 
+    @patch("main.ask")
+    def test_pause_and_voice_resume(self,ask):
+        from escuta import WAKE_STATUS
+        def reply(audio,history):
+            np.testing.assert_array_equal(audio,np.ones(480))
+            history.append(("Jarbar","Estou aqui."))
+            return "Estou aqui."
+        ask.side_effect = reply
+        app = self.ui
+        app.listen_sounds = False
+        for mode in ("continuous","timed"):
+            self.calls.clear()
+            def capture(stop,status,opts):
+                self.calls.append(opts["follow"])
+                if opts["automatic"] and len(self.calls)==2:
+                    status(WAKE_STATUS)
+                    return np.ones(480)
+                status("À escuta")
+                stop.wait(6)
+            self.capture = capture
+            app.apply_control(mode)
+            self.wait(lambda:app.waiting)
+            app.toggle.invoke()
+            self.assertTrue(app.automatic)
+            self.assertFalse(app.continuous or app.active.get())
+            self.wait(lambda:len(self.calls)>=3 and not app.busy and app.waiting)
+            expected = "continuous" if mode=="continuous" else True
+            self.assertEqual(self.calls[0],expected)
+            self.assertFalse(self.calls[1])
+            self.assertEqual(self.calls[-1],expected)
+            app.apply_control("privacy")
+            self.wait(lambda:app.listener is None)
+        self.assertEqual(ask.call_count,2)
+
     def test_next_call_during_slow_request(self):
         release = Event()
         def capture(stop,status,opts):
@@ -123,6 +196,24 @@ class ContinuousTests(unittest.TestCase):
             release.set()
             self.wait(lambda:len(self.ui.history)==2 and self.ui.waiting)
         self.assertEqual(self.ui.history,[("1","ok"),("2","ok")])
+
+    @patch("main.Playback.play")
+    @patch("main.ask",return_value=None)
+    def test_ignored_turn_does_not_reply(self,ask,play):
+        self.ui.agenda.set("mode","normal")
+        def capture(stop,status,opts):
+            self.calls.append(opts["follow"])
+            if len(self.calls)==1:
+                return np.zeros(16000)
+            status("Escuta contínua")
+            stop.wait(6)
+        self.capture = capture
+        self.ui.apply_control("continuous")
+        self.wait(lambda:ask.called and not self.ui.busy and self.calls[-1]=="continuous")
+        play.assert_not_called()
+        self.assertFalse(self.ui.history)
+        self.assertFalse(self.ui.store.load())
+        self.assertTrue(self.ui.continuous)
 
     def test_recover_driver_and_api_error(self):
         def capture(stop,status,opts):

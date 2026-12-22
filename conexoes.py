@@ -5,6 +5,7 @@ import json
 import re
 from textwrap import shorten
 from threading import RLock
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import win32crypt
@@ -66,6 +67,15 @@ def spoken_duration(start, end):
     return ", com duração de " + " e ".join(parts)
 
 
+def calendar_order(events,day,now,complete):
+    remaining = [item for item in events if complete or day!=now.date() or not item[1] or item[1]>now]
+    timed = [item for item in remaining if item[0] is not None]
+    untimed = [item for item in remaining if item[0] is None]
+    if complete:
+        return timed + untimed, []
+    return timed[:3]+untimed[:3], timed[3:]+untimed[3:]
+
+
 def calendar_brief(events, day, now, more, complete=False):
     offset = (day - now.date()).days
     label = {0:"Hoje", 1:"Amanhã", -1:"Ontem"}.get(offset, day.strftime("Em %d/%m"))
@@ -74,15 +84,12 @@ def calendar_brief(events, day, now, more, complete=False):
     count = len(events)
     amount = ("pelo menos " if more else "") + ("um compromisso" if count == 1 else f"{count} compromissos")
     intro = f"{label}, você {'teve' if offset < 0 else 'tem'} {amount}"
-    remaining = [item for item in events if complete or offset != 0 or not item[1] or item[1] > now]
-    if not remaining:
+    selected, extra = calendar_order(events,day,now,complete)
+    if not selected:
         if more:
             return intro + ". Os primeiros já terminaram."
         return f"Por hoje, {'seu compromisso já terminou' if count == 1 else 'todos os seus compromissos já terminaram'}."
     details = []
-    timed = [item for item in remaining if item[0] is not None]
-    untimed = [item for item in remaining if item[0] is None]
-    selected = timed + untimed if complete else timed[:3] + untimed[:3]
     for start, end, title in selected:
         name = title if complete else shorten(title, width=55, placeholder="…")
         if name == "…":
@@ -99,21 +106,30 @@ def calendar_brief(events, day, now, more, complete=False):
         details.append(f"{name}, {when}{spoken_duration(start,end)}")
     if count == 1 and not more:
         return f"{label}, você {'teve' if offset < 0 else 'tem'} {details[0]}."
-    if len(remaining) < count:
+    if len(selected)+len(extra) < count:
         intro += ". Para o resto do dia"
-    elif len(selected) < len(remaining) or more:
+    elif extra or more:
         intro += ". Em destaque"
     listing = " e ".join(filter(None, [", ".join(details[:-1]), details[-1]]))
     return f"{intro}: {listing}."
 
 
 class Services:
-    def __init__(self, agenda):
+    def __init__(self, agenda, results=None):
         self.db = agenda
+        self.results = results
+
+    def cached(self, service, key, ttl, load):
+        if self.results is None:
+            return load()
+        return self.db.store.read_cache.read(service,key,ttl,load)
 
     def alarm_brief(self, day):
-        alarms = [f"{title}, {spoken_time(datetime.fromisoformat(due))}"
-                  for _,due,title,_ in self.db.alarms() if due[:10] == str(day)]
+        records = [dict(title=title,start=datetime.fromisoformat(due))
+                   for _,due,title,_ in self.db.alarms() if due[:10] == str(day)]
+        if self.results is not None and records:
+            self.results["alarmes"] = records
+        alarms = [f"{r['title']}, {spoken_time(r['start'])}" for r in records]
         if not alarms:
             return ""
         return ("Alarme: " if len(alarms)==1 else "Alarmes: ") + ". ".join(alarms) + "."
@@ -136,6 +152,7 @@ class Services:
     def save(self, name, info):
         encrypted = win32crypt.CryptProtectData(json.dumps(info).encode(), "Jarbas", None,None,None,1)
         self.db.set("auth_"+name, encrypted.hex())
+        self.db.store.read_cache.clear(name)
 
     def read(self, name):
         raw = self.db.get("auth_"+name)
@@ -150,6 +167,7 @@ class Services:
     def disconnect(self, name):
         with LOCK:
             self.db.set("auth_"+name, "")
+            self.db.store.read_cache.clear(name)
 
     def login(self, name, filename):
         client = json.loads(Path(filename).read_text(encoding="utf-8-sig"))["installed"]
@@ -178,22 +196,28 @@ class Services:
             return "Bearer " + creds.token
 
     def mail(self, query=""):
+        items = self.cached("Gmail",query,60,lambda:self._mail(query))
+        if self.results is not None:
+            self.results["gmail"] = items
+        return "\n".join(f"{m['sender']} — {m['title']}" for m in items) or "Nenhuma mensagem encontrada."
+
+    def _mail(self,query):
         token = self.google("Gmail")
         result = fetch("GET", MAIL, token, params={"maxResults":5,"q":query or "in:inbox is:unread"})
-        items = []
-        for msg in result.get("messages",[]):
+        def metadata(msg):
             meta = fetch("GET", MAIL+"/"+msg["id"], token,
                          params={"format":"metadata","metadataHeaders":["Subject","From"]})
             headers = {h["name"].lower():h["value"] for h in meta["payload"]["headers"]}
-            items.append(headers.get("from","").split("<")[0].strip() + " — " + headers.get("subject","Sem assunto"))
-        return "\n".join(items) or "Nenhuma mensagem encontrada."
+            sender = headers.get("from","").split("<")[0].strip()
+            return dict(sender=sender,title=headers.get("subject","Sem assunto"))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            return list(pool.map(metadata,result.get("messages",[])))
 
-    def calendar_items(self, day, complete):
-        start = datetime.combine(day,datetime.min.time())
+    def calendar_range(self, start, stop, complete=True):
         token = self.google("Agenda")
         params = {
             "timeMin":start.astimezone().isoformat(),
-            "timeMax":(start+timedelta(days=1)).astimezone().isoformat(),
+            "timeMax":stop.astimezone().isoformat(),
             "orderBy":"startTime","singleEvents":"true","maxResults":250 if complete else 30}
         items = []
         pages = set()
@@ -205,6 +229,11 @@ class Services:
                 break
             pages.add(page)
             params["pageToken"] = page
+        return items, bool(page)
+
+    def calendar_items(self, day, complete):
+        start = datetime.combine(day,datetime.min.time())
+        items, more = self.calendar_range(start,start+timedelta(days=1),complete)
         events = []
         def local_time(value):
             if value:
@@ -218,7 +247,7 @@ class Services:
             if dt and end and end <= dt:
                 end = None
             events.append((dt, end, (event.get("summary") or "").strip() or "Ocupado"))
-        return events, bool(page)
+        return events, more
 
     @staticmethod
     def calendar_list(events,more):
@@ -229,7 +258,11 @@ class Services:
         return "\n".join(lines) or "Nenhum evento nesse dia."
 
     def calendar(self, day, *, brief_at=None, complete=False):
-        events, more = self.calendar_items(day,complete or brief_at is not None)
+        full = complete or brief_at is not None
+        events, more = self.cached("Agenda",(day,full),120,lambda:self.calendar_items(day,full))
+        if self.results is not None:
+            selected,extra = calendar_order(events,day,brief_at,complete) if brief_at else (events,[])
+            self.results["agenda"] = [dict(start=s,end=e,title=t) for s,e,t in selected+extra]
         if brief_at is not None:
             return calendar_brief(events, day, brief_at, more, complete)
         return self.calendar_list(events,more)
@@ -238,6 +271,7 @@ class Services:
         fetch("POST", CAL, self.google("Agenda"),json={
             "summary":title,"start":{"dateTime":when.astimezone().isoformat()},
             "end":{"dateTime":(when+timedelta(minutes=minutes)).astimezone().isoformat()}})
+        self.db.store.read_cache.clear("Agenda")
         return "Evento criado no Google Agenda."
 
     def workspaces(self, token):
@@ -259,7 +293,7 @@ class Services:
         self.save("ClickUp",info)
         return "ClickUp conectado. " + info.get("list_name","Somente consulta.")
 
-    def tasks(self, day=None, *, brief_at=None, complete=False, scheduled=False):
+    def _tasks(self, day, today, full, scheduled):
         cfg = self.read("ClickUp")
         params = {"assignees[]":cfg["user"],"include_closed":"false","subtasks":"true",
                   "order_by":"due_date","page":0}
@@ -271,7 +305,6 @@ class Services:
             return datetime.fromtimestamp(int(value)/1000).date() if value else None
 
         rows = []
-        today = (brief_at or datetime.now()).date()
         previous_page = None
         while True:
             data = fetch("GET",CLICK+"/team/"+cfg["team"]+"/task",cfg["token"],params=params.copy())
@@ -291,13 +324,29 @@ class Services:
                 rows.append((date,kind,task))
             if data.get("last_page",len(data["tasks"]) < 100) or not data["tasks"]:
                 break
-            if not (scheduled or complete or brief_at):
+            if not full:
                 break
             params["page"] += 1
+        return rows
+
+    def tasks(self, day=None, *, brief_at=None, complete=False, scheduled=False):
+        today = (brief_at or datetime.now()).date()
+        full = bool(scheduled or complete or brief_at)
+        key = (day,today,full,scheduled)
+        rows = self.cached("ClickUp",key,180,lambda:self._tasks(*key))
+        def task_date(value):
+            return datetime.fromtimestamp(int(value)/1000).date() if value else None
+        if self.results is not None:
+            self.results["clickup"] = []
         if not rows:
             return "Nenhuma tarefa programada para esse período." if scheduled else "Nenhuma tarefa aberta atribuída a você nesse período."
         if scheduled:
-            rows.sort(key=lambda row:row[0])
+            rows = sorted(rows,key=lambda row:row[0])
+        if self.results is not None:
+            self.results["clickup"] = [
+                dict(title=task["name"],start=task_date(task.get("start_date")),
+                     end=task_date(task.get("due_date")),status=(task.get("status") or {}).get("status"))
+                for _,_,task in rows]
         if not brief_at:
             lines = []
             for date,kind,task in rows if complete else rows[:15]:
@@ -329,4 +378,5 @@ class Services:
         if when:
             body.update(due_date=int(when.timestamp()*1000),due_date_time=True)
         fetch("POST",CLICK+"/list/"+cfg["list_id"]+"/task",cfg["token"],json=body)
+        self.db.store.read_cache.clear("ClickUp")
         return "Tarefa criada no ClickUp e atribuída a você."

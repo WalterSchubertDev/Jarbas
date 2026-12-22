@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from voz import ROOT
+from consultas import ReadCache
 
 
 class History(list):
@@ -15,11 +16,13 @@ class History(list):
         self.session = session
         self.proposal = None
         self.last_query = None
+        self.result = None
         self.query_turn = 0
 
     def copy(self):
         result = History(self.store, self.session, self)
         result.last_query = self.last_query
+        result.result = self.result
         result.query_turn = self.query_turn
         result.proposal = self.proposal
         return result
@@ -27,12 +30,14 @@ class History(list):
     def append(self, turn):
         if len(self) - self.query_turn >= 2:
             self.last_query = None
+            self.result = None
         self.proposal = None
         super().append(turn)
 
 
 class Memory:
     def __init__(self, path=ROOT / "dados/jarbas.sqlite3"):
+        self.read_cache = ReadCache()
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:

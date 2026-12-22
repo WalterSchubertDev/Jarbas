@@ -14,26 +14,47 @@ from threading import Event, Thread
 import sounddevice as sd
 from voz import PRESETS, render, save, speech
 from gemini import ask, api_key
-from escuta import listen
+from escuta import listen, WAKE_STATUS, TIMEOUT_STATUS
+from sinais import CuePlayer
 from chamado import PROFILE
 from avisos import Notifications
+from desempenho import Trace, current
+from fala import Narration, warm_voice
+
+
+def warm_up(closed):
+    from escuta import model
+    from fala_detectada import vad_model
+    from gemini import client_for
+    # Nenhuma chamada externa ou reprodução. Falhas são tratadas no uso real.
+    for prepare in (vad_model,model,lambda:warm_voice(closed),lambda:client_for(api_key())):
+        if closed.is_set():
+            return
+        try:
+            prepare()
+        except Exception:
+            continue
 
 
 def request_reply(question, history, cancel):
     # A chamada em trânsito pode terminar, mas nunca retoma a sessão cancelada.
     result = Future()
+    finished = Event()
     if hasattr(history, "store"):
         history.cancel = cancel
 
     def query():
+        current.set(getattr(history,"trace",None))
         try:
             result.set_result(ask(question, history))
         except Exception as error:
             result.set_exception(error)
+        finally:
+            finished.set()
 
     Thread(target=query, daemon=True).start()
-    while not result.done():
-        if cancel.wait(.05):
+    while not finished.wait(.025):
+        if cancel.is_set():
             return None
     return result.result()
 
@@ -48,9 +69,12 @@ class Studio(Notifications):
         self.closed = Event()
         self.waiting = False
         self.init_notices()
+        self.listen_sounds = self.agenda.get("listen_sounds","1")=="1"
+        self.cues = CuePlayer(lambda:self.events.put(("cue_error",None)))
         self.history = self.store.load()
         self.active = tk.BooleanVar(value=False)
         self.continuous = False
+        self.paused_mode = None
         self.playback = None
         self.voice_until = 0.
         self.exiting = False
@@ -65,6 +89,8 @@ class Studio(Notifications):
         self.listen_after = 0
         self.capturing = False
         self.queued_audio = None
+        self.queued_endpoint = None
+        self.performance = "Faça um pedido por voz ou texto para ver os tempos."
         self.playing = False
         self.manual_input = False
         self.play_ready = None
@@ -74,12 +100,17 @@ class Studio(Notifications):
         build(self)
         root.bind("<Escape>",lambda _:self.stop())
         root.bind("<F1>",lambda _:command_window(self))
+        root.bind("<F2>",lambda _:self.diagnostics())
         root.bind("<Control-m>",lambda _:self.apply_control("privacy" if self.automatic else "wake"))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(50, self.poll)
         if "--conversa" in sys.argv or "--escutar" in sys.argv:
             self.active.set("--conversa" in sys.argv)
             self.switch()
+
+    def diagnostics(self):
+        from estudio import performance_window
+        performance_window(self)
 
     def calibration(self):
         if self.alert is not None:
@@ -177,21 +208,40 @@ class Studio(Notifications):
                 self.refresh_history()
 
     def change_mode(self):
+        if not self.active.get() and self.automatic:
+            self.apply_control("pause")
+            return
+        self.paused_mode = None
         if self.continuous:
             self.stop_listener()
             self.follow = self.active.get()
         self.continuous = False
         self.cont_button.update_style("flat")
-        if not self.active.get() and self.follow:
-            self.follow = False
-            self.stop_listener()
-        elif self.active.get() and not self.automatic:
+        if self.active.get() and not self.automatic:
             self.switch()
+        self.update_toggle()
+
+    def update_toggle(self):
+        text = ("Ativar escuta" if not self.automatic else
+                "Pausar conversa" if self.active.get() or self.continuous else "Conversar")
+        self.toggle.update_style(text=text)
+
+    def toggle_conversation(self):
+        if not self.automatic:
+            self.switch()
+        elif self.continuous or self.active.get():
+            self.apply_control("pause")
+        else:
+            self.apply_control(self.paused_mode or "timed")
 
     def apply_control(self, action, from_reply=False):
         if not action or action=="repeat":
             return
-        if action in ("wake","continuous","timed","privacy"):
+        if action in ("wake","pause","continuous","timed","privacy"):
+            if action=="pause":
+                self.paused_mode = self.paused_mode or ("continuous" if self.continuous else "timed")
+            else:
+                self.paused_mode = None
             self.confirm_listening = False
             self.history.proposal = None
             self.stop_listener()
@@ -202,8 +252,9 @@ class Studio(Notifications):
             self.follow = action=="timed"
             self.automatic = action!="privacy"
             self.cont_button.update_style("on" if self.continuous else "flat")
-            self.toggle.update_style(text="Pausar escuta" if self.automatic else "Ativar escuta")
+            self.update_toggle()
             if action=="privacy":
+                self.cues.close()
                 if self.manual_input and not from_reply:
                     self.cancel.set()
                 self.status.configure(text="Privacidade • microfone desligado")
@@ -230,9 +281,11 @@ class Studio(Notifications):
 
     def switch(self):
         self.automatic = not self.automatic
-        self.toggle.update_style(text="Pausar escuta" if self.automatic else "Ativar escuta")
+        self.paused_mode = None
+        self.update_toggle()
         if not self.automatic:
             self.continuous = False
+            self.cues.close()
             self.cont_button.update_style("flat")
             self.stop()
         else:
@@ -257,6 +310,7 @@ class Studio(Notifications):
     def close(self):
         self.closed.set()
         self.stop_listener()
+        self.cues.close()
         if self.icon:
             self.icon.stop()
         self.automatic = False
@@ -274,14 +328,14 @@ class Studio(Notifications):
         self.entry.delete("1.0", "end")
         timeline(self.chat,self.history[-25:])
 
-    def run(self, mode, audio=None):
-        if self.alert is not None:
+    def run(self, mode, audio=None, *, alert_text=None):
+        if self.alert is not None and mode != "alert":
             self.alert.lift()
             return
         if self.busy:
             self.heard.configure(text="Aguarde a tarefa atual ou clique em Interromper.")
             return
-        text = self.entry.get("1.0", "end").strip()
+        text = alert_text if mode in ("alert","weather") else self.entry.get("1.0", "end").strip()
         if not text and mode in ("local","save"):
             text = self.history[-1][1] if self.history else "Às suas ordens. Já passei o café. Metaforicamente, claro."
         if mode not in ("mic", "voice", "test", "train") and not 0 < len(text) <= 5000:
@@ -302,12 +356,20 @@ class Studio(Notifications):
         self.listen_after = monotonic() + .6
         self.input_id = self.inputs[self.device.get()]
         self.cancel = Event()
+        self.trace = Trace(self.queued_endpoint if mode=="voice" else None)
+        if mode=="voice":
+            self.queued_endpoint = None
         self.status.configure(text="Preparando…")
         Thread(target=self.work, args=(mode, text, path, self.cancel, self.history.copy(), audio),
                daemon=True).start()
 
     def work(self, mode, text, path, cancel, history, audio):
+        trace = self.trace
+        interactive = mode in ("voice","mic","text")
+        narration = Narration(self.params,cancel,trace)
         def status(msg):
+            if msg==WAKE_STATUS and self.listen_sounds and not cancel.is_set():
+                self.cues.play(True)
             self.events.put(("status", msg))
 
         answered = False
@@ -323,10 +385,9 @@ class Studio(Notifications):
                 if mode == "voice":
                     question = audio
                 elif mode == "mic":
-                    api_key()
                     status("Abrindo microfone…")
                     question = listen(cancel,status,automatic=False,
-                                      device=self.input_id,meter=meter)
+                                      device=self.input_id,meter=meter,endpoint=trace.endpoint)
                     meter(None)
                     if cancel.is_set() or question is None:
                         status("Nenhuma fala detectada.")
@@ -337,8 +398,21 @@ class Studio(Notifications):
                     return
                 status("Processando pedido…")
                 history.confirm = lambda msg: self.approve(msg,cancel)
+                history.trace = trace
+                if self.agenda.get("mode")!="silêncio" and not history.proposal:
+                    history.anticipate = narration.anticipate
                 text = request_reply(question, history, cancel)
+                trace.mark("Resposta pronta")
+                if hasattr(history,"anticipate"):
+                    del history.anticipate
+                del history.trace
                 if cancel.is_set():
+                    return
+                if text is None:
+                    # Nenhum turno, comando ou voz para uma captura sem pedido.
+                    interactive = False
+                    answered = getattr(history,"only_name",False)
+                    status("Retomando escuta…" if self.automatic else "Microfone desligado.")
                     return
                 action = getattr(history,"control",None)
                 if action:
@@ -350,7 +424,7 @@ class Studio(Notifications):
                     if not getattr(history,"read_panel",False):
                         text = "Confira o resultado no organizador."
                 if self.agenda.get("mode") == "silêncio":
-                    status("Modo silêncio • resposta na tela")
+                    status("Modo silêncio • resposta em Conversa")
                     answered = mode == "voice" or (mode == "mic" and bool(history.proposal))
                     return
             status("Preparando a voz…")
@@ -358,7 +432,11 @@ class Studio(Notifications):
             if getattr(history,"control","") and history.control.startswith("voice:"):
                 name = history.control.split(":")[1]
                 params = (name,None,None)
-            if params[0] == "Clássica":
+            if interactive:
+                if params!=narration.params:
+                    narration = Narration(params,cancel,trace)
+                rate,audio,parts = narration.first(text)
+            elif params[0] == "Clássica":
                 from classica import classic
                 rate, audio = classic(text)
             else:
@@ -374,16 +452,22 @@ class Studio(Notifications):
             else:
                 # Só reproduzir depois de liberar a entrada, evitando captar a própria voz.
                 ready = Future()
+                released = Event()
+                ready.add_done_callback(lambda _:released.set())
                 self.events.put(("play", ready))
-                while not ready.done():
-                    if cancel.wait(.025):
+                while not released.wait(.025):
+                    if cancel.is_set():
                         return
                 if cancel.is_set() or not ready.result():
                     return
                 status("Falando • microfone desligado")
                 self.playback = Playback(audio,rate)
+                if interactive:
+                    narration.feed(self.playback,parts)
                 if not self.playback.play(cancel):
                     return
+                if interactive and self.playback.first_audio is not None:
+                    trace.mark("Primeiro áudio",self.playback.first_audio)
                 status("À disposição.")
                 answered = mode == "voice" or (mode == "mic" and bool(history.proposal))
         except Exception as exc:
@@ -402,6 +486,9 @@ class Studio(Notifications):
                 msg = f"Falha na operação ({type(exc).__name__}). Verifique a conexão e os modelos."
             self.events.put(("notice",msg))
         finally:
+            narration.stopped.set()
+            if interactive and not cancel.is_set():
+                self.events.put(("performance",trace.summary()))
             self.playback = None
             self.events.put(("done", answered))
 
@@ -410,7 +497,7 @@ class Studio(Notifications):
             self.process_events()
         finally:
             if not self.closed.is_set():
-                self.root.after(40, self.poll)
+                self.root.after(15 if self.busy else 40, self.poll)
                 self.resume()
 
     def process_events(self):
@@ -420,6 +507,12 @@ class Studio(Notifications):
             kind, data = self.events.get()
             if kind == "listener":
                 self.listener_event(*data)
+            elif kind == "performance":
+                self.performance = data
+                if hasattr(self,"performance_text"):
+                    self.performance_text.set(data)
+            elif kind == "cue_error":
+                self.status.configure(text="Falha no toque • escolha outra saída em Áudio")
             elif kind == "play":
                 if self.cancel.is_set() or self.capturing or self.queued_audio is not None:
                     data.set_result(False)
@@ -493,12 +586,14 @@ class Studio(Notifications):
                             self.panel.refresh()
                     except sqlite3.Error:
                         messagebox.showerror("Memória local", "Falha ao gravar ou ler o histórico. Verifique o espaço e as permissões da pasta dados.")
-                    self.heard.configure(text="Os pedidos por voz são enviados ao Gemini.")
+                    self.heard.configure(text="Pedidos por voz podem ser enviados ao Gemini.")
                     turns = data[-25:]
                     if hasattr(data, "brief"):
                         turns[-1] = data.brief
                         del data.brief
                     timeline(self.chat,turns)
+                    if self.drawer!="chat":
+                        self.chat_button.update_style("preset")
                     if self.entry.get("1.0","end").strip() == self.submitted:
                         self.entry.delete("1.0","end")
 
@@ -511,15 +606,25 @@ class Studio(Notifications):
             self.voice_until = 0.
 
     def listen_loop(self, token, device, follow):
+        endpoint = None
+        def detected(end,quiet):
+            nonlocal endpoint
+            endpoint = (end,quiet)
         def post(kind, value):
+            if (kind=="status" and value==WAKE_STATUS and self.listen_sounds
+                    and token is self.listener and not token.is_set()):
+                self.cues.play(True)
             self.events.put(("listener", (token,kind,value)))
         try:
+            if self.listen_sounds and not token.is_set():
+                self.cues.prepare()
             audio = listen(token,lambda msg:post("status",msg),automatic=not follow,
-                           follow=follow,device=device,meter=lambda sample:post("meter",sample))
+                           follow=follow,device=device,meter=lambda sample:post("meter",sample),endpoint=detected)
         except Exception as exc:
             post("error",str(exc) if isinstance(exc,sd.PortAudioError) else type(exc).__name__)
         else:
             if audio is not None:
+                post("endpoint",endpoint)
                 post("audio",audio)
         finally:
             post("closed",None)
@@ -542,9 +647,21 @@ class Studio(Notifications):
         elif kind == "meter":
             self.update_meter(data)
         elif kind == "status":
+            if data==WAKE_STATUS and self.paused_mode:
+                # Preserve a captura em andamento, inclusive o pedido após o nome.
+                self.continuous = self.paused_mode=="continuous"
+                self.active.set(not self.continuous)
+                self.paused_mode = None
+                self.cont_button.update_style("on" if self.continuous else "flat")
+                self.update_toggle()
+            if data==TIMEOUT_STATUS and self.listen_sounds:
+                self.cues.play(False)
+                self.listen_after = monotonic()+.3
             self.waiting = data.startswith("À escuta")
             self.capturing = self.capturing or data.startswith("Estou ouvindo")
             self.status.configure(text=data)
+        elif kind == "endpoint":
+            self.queued_endpoint = data
         elif kind == "audio":
             self.queued_audio = data
             if self.busy:
@@ -554,11 +671,11 @@ class Studio(Notifications):
             self.listen_after = monotonic()+1.5
 
     def resume(self):
-        if self.closed.is_set() or self.listener or self.alert is not None:
+        if self.closed.is_set() or self.listener:
             return
         if self.play_ready is not None and not self.play_ready.done():
             self.play_ready.set_result(not self.cancel.is_set())
-        if self.playing or self.manual_input:
+        if self.playing or self.manual_input or self.alert is not None:
             return
         if self.pending_input:
             if not self.busy:
@@ -582,5 +699,6 @@ class Studio(Notifications):
 
 if __name__ == "__main__":
     window = tk.Tk()
-    Studio(window)
+    studio = Studio(window)
+    Thread(target=warm_up,args=(studio.closed,),daemon=True).start()
     window.mainloop()

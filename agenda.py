@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 REPEAT = ("uma vez", "diário", "dias úteis", "semanal")
 KINDS = ("nota", "preferência", "projeto", "objetivo", "hábito", "pessoa", "tarefa")
 MODES = ("normal", "trabalho", "companhia", "silêncio")
+CALENDAR_ALERTS = {"No início":0, "5 min antes":5, "10 min antes":10,
+                   "15 min antes":15, "30 min antes":30, "1 hora antes":60, "Desativado":-1}
 
 
 def stamp(dt):
@@ -28,6 +30,8 @@ class Agenda:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, label TEXT,
                     updated TEXT, UNIQUE(kind,label));
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS calendar_alerts(
+                    event TEXT, start TEXT, snooze TEXT, PRIMARY KEY(event,start));
             """)
 
     def sql(self, query, *args):

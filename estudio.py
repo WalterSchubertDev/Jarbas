@@ -8,6 +8,7 @@ import numpy as np
 from visual import (BG, PANEL, FIELD, MINT, VIOLET, MUTED, INK, EDGE, Button, WaveMotion,
                     buttons, card, editor, font, frame, label, orb_image, row, style, window)
 from escuta import inputs
+from sinais import outputs
 from voz import PRESETS
 
 
@@ -43,37 +44,53 @@ def build(app):
     root = app.root
     style(root)
     window(root,"Jarbas   •   Assistente pessoal",1030,716,910,650)
-    header = row(root,padx=24,pady=(14,12))
-    brand = tk.Canvas(header,width=37,height=36,bg=BG,highlightthickness=0)
-    brand.pack(side="left")
-    for i,h in enumerate((8,17,27,14,21,10)):
-        brand.create_line(3+i*6,18-h/2,3+i*6,18+h/2,width=3,fill=MINT,capstyle="round")
-    label(header,"JARBAS",21,INK,True).pack(side="left",padx=(8,10))
-    label(header,"0.7",12,MUTED).pack(side="left")
-    for text,cmd,icon,kind in [
-        ("Organizador e contas",app.organizer,"\ue713","soft"),
-        ("Bandeja",app.tray,"\ue74b","flat"),
-        ("Comandos",lambda:command_window(app),"\ue897","flat"),
-        ("Histórico",app.show_history,"\ue81c","flat")]:
-        Button(header,text,cmd,kind,icon).pack(side="right",padx=(6,0))
-
+    header = row(root,padx=24,pady=(18,8))
+    label(header,"J A R B A S",17,INK,True).pack(side="left")
     main = frame(root)
-    main.pack(fill="both",expand=True,padx=22,pady=(0,16))
-    main.columnconfigure(0,minsize=318,weight=1)
-    main.columnconfigure(1,minsize=540,weight=4)
+    main.pack(fill="both",expand=True,padx=24,pady=(0,22))
+    main.columnconfigure(0,weight=1)
     main.rowconfigure(0,weight=1)
-    main.rowconfigure(1,minsize=196)
-    def section(y,x):
-        box = card(main)
-        box.grid(row=y,column=x,sticky="nsew",pady=(14 if y else 0,0),padx=(14 if x else 0,0))
-        return box.body
+    control = frame(main)
+    control.grid(row=0,column=0,sticky="nsew")
+    panels = {}
+    for name in ("chat","audio"):
+        panel = card(main)
+        panel.configure(width=416,height=1)
+        panel.pack_propagate(False)
+        panels[name] = panel
 
-    control = section(0,0)
-    top = row(control)
-    label(top,"ASSISTENTE",12,MUTED,True).pack(side="left")
-    state = label(top,"●   Em espera",12,MINT,True)
-    state.pack(side="right")
-    art = tk.Canvas(control,width=180,height=110,bg=PANEL,highlightthickness=0)
+    app.drawer = None
+    def toggle_drawer(name):
+        if app.drawer:
+            panels[app.drawer].grid_remove()
+            tabs[app.drawer].update_style("flat")
+        app.drawer = None if app.drawer == name else name
+        if app.drawer:
+            panels[name].grid(row=0,column=1,sticky="ns",padx=(16,0))
+            tabs[name].update_style("on")
+            (app.entry if name=="chat" else app.device).focus_set()
+        else:
+            tabs[name].focus_set()
+    tabs = {
+        "chat": Button(header,"Conversa",lambda:toggle_drawer("chat"),"flat","\ue8f2"),
+        "audio": Button(header,"Áudio",lambda:toggle_drawer("audio"),"flat","\ue767")
+    }
+    app.chat_button = tabs["chat"]
+    app.audio_button = tabs["audio"]
+    root.bind("<Control-t>",lambda _:toggle_drawer("chat"))
+    for button in (
+        Button(header,"Bandeja",app.tray,"flat","\ue74b"),
+        Button(header,"Comandos",lambda:command_window(app),"flat","\ue897"),
+        Button(header,"Organizador",app.organizer,"flat","\ue713"),
+        tabs["audio"],tabs["chat"]
+    ):
+        button.pack(side="right",padx=(4,0))
+
+    state = label(control,"●   Em espera",13,MINT,True)
+    state.pack(pady=(22,5))
+    mic_indicator = tk.Canvas(control,width=114,height=21,bg=BG,highlightthickness=0)
+    mic_indicator.pack(pady=(0,10))
+    art = tk.Canvas(control,width=180,height=110,bg=BG,highlightthickness=0)
     art.pack(fill="both",expand=True)
     orb = art.create_image(0,0)
     motion = WaveMotion()
@@ -81,7 +98,7 @@ def build(app):
     moving = False
     def paint_wave(playback, now):
         nonlocal last_size,moving
-        size = min(252,art.winfo_width(),art.winfo_height())
+        size = min(392,art.winfo_width(),art.winfo_height())
         if size < 4:
             return
         art.coords(orb,art.winfo_width()/2,art.winfo_height()/2)
@@ -98,30 +115,24 @@ def build(app):
         elif moving:
             art.itemconfigure(orb,image=art.idle)
             moving = False
-    app.status = label(control,"Microfone desligado",15,INK,True,wraplength=275)
+    app.status = label(control,"Microfone desligado",15,INK,True,wraplength=390)
     app.status.configure(anchor="center",justify="center",height=2)
-    app.status.pack(fill="x",pady=(0,7))
-    app.toggle,_ = buttons(control,("Ativar escuta",app.switch,"main"),("Interromper",app.stop,"soft"))
-    modes = row(control,pady=(8,0))
-    ttk.Checkbutton(modes,text="Conversa · 15 s",variable=app.active,
-                    command=app.change_mode).pack(side="left")
-    app.cont_button = Button(modes,"Contínua",lambda:app.apply_control(
-        "wake" if app.continuous else "continuous"),"flat","\ue720",height=29)
-    app.cont_button.pack(side="right")
+    app.status.pack(fill="x",pady=(0,12))
+    actions = frame(control)
+    actions.pack(pady=(0,6))
+    app.toggle = Button(actions,"Ativar escuta",app.toggle_conversation,"main","\ue720",width=158,height=40)
+    app.toggle.pack(side="left")
+    Button(actions,"Falar uma vez",lambda:app.manual("mic"),height=40).pack(side="left",padx=8)
+    Button(actions,"Interromper",app.stop,"flat","\ue71a",height=40).pack(side="left")
 
-    mic = section(1,0)
+    mic = panels["audio"].body
     mic_header = heading(mic,"Microfone","\ue720")
-    mic_indicator = tk.Canvas(mic_header,width=112,height=21,bg=PANEL,highlightthickness=0)
-    mic_indicator.pack(side="right")
     ring = mic_indicator.create_oval(0,0,0,0,outline=VIOLET,state="hidden")
-    dot = mic_indicator.create_oval(8,8,14,14,fill=MUTED,outline="")
-    caption = mic_indicator.create_text(24,11,text="Sem fala",fill=MUTED,font=font(12,True),anchor="w")
-    def paint_input(active, speaking, now):
-        color = VIOLET if speaking else MUTED
-        mic_indicator.itemconfigure(caption,fill=color,text="Você falando" if speaking else
-                            "Sem fala" if active else "Inativo")
-        mic_indicator.itemconfigure(dot,fill=color if active else EDGE)
-        mic_indicator.itemconfigure(ring,state="normal" if speaking else "hidden")
+    dot = mic_indicator.create_oval(8,8,14,14,fill=VIOLET,outline="",state="hidden")
+    caption = mic_indicator.create_text(24,11,text="Você falando",fill=VIOLET,font=font(12,True),anchor="w",state="hidden")
+    def paint_input(speaking, now):
+        for item in (ring,dot,caption):
+            mic_indicator.itemconfigure(item,state="normal" if speaking else "hidden")
         if speaking:
             radius = 7 + 2*np.sin(now*12)
             mic_indicator.coords(ring,11-radius,11-radius,11+radius,11+radius)
@@ -134,6 +145,12 @@ def build(app):
     app.level = ttk.Progressbar(mic,maximum=60)
     app.level.pack(fill="x")
     buttons(mic,("Testar microfone",lambda:app.manual("test")),("Calibrar Jarbas",app.calibration,"on"),pady=(15,0))
+    modes = row(mic,pady=(16,0))
+    ttk.Checkbutton(modes,text="Conversa · 15 s",variable=app.active,
+                    command=app.change_mode).pack(side="left")
+    app.cont_button = Button(modes,"Contínua",lambda:app.apply_control(
+        "pause" if app.continuous else "continuous"),"flat","\ue720",height=30)
+    app.cont_button.pack(side="right")
     def animate():
         started = monotonic()
         speaking = False
@@ -146,17 +163,18 @@ def build(app):
             state.configure(text="●   "+text,fg=MINT if live else VIOLET if app.busy else MUTED)
             active = (live or app.manual_input) and not app.playing
             speaking = active and started < app.voice_until
-            paint_input(active,speaking,started)
+            paint_input(speaking,started)
             paint_wave(playback,started)
         interval = 17 if app.playback or moving else 33 if speaking else 65
         delay = max(2,interval-int(1000*(monotonic()-started)))
         root.after(delay if root.winfo_viewable() else 500,animate)
     animate()
 
-    chat = section(0,1)
+    chat = panels["chat"].body
     top = heading(chat,"Conversa","\ue8f2")
-    Button(top,"Nova conversa",app.clear,"flat","\ue710",height=28).pack(side="right")
-    app.heard = label(chat,"Os pedidos por voz são enviados ao Gemini.",13,MUTED,wraplength=480)
+    Button(top,"Nova",app.clear,"flat","\ue710",height=28).pack(side="right")
+    Button(top,"Histórico",app.show_history,"flat","\ue81c",height=28).pack(side="right")
+    app.heard = label(chat,"Pedidos por voz podem ser enviados ao Gemini.",13,MUTED,wraplength=365)
     app.heard.pack(fill="x",pady=(4,10))
     if app.history:
         app.heard.configure(text=f"Conversa retomada   ·   {len(app.history)} interações")
@@ -171,8 +189,7 @@ def build(app):
             lines = int(editor_box.index("end-1c").split(".")[0])
             editor_box.configure(height=min(3,lines))
     app.entry.bind("<<Modified>>",resize_draft)
-    buttons(bottom,("Falar uma vez",lambda:app.manual("mic"),"soft","\ue720"),
-            ("Enviar",lambda:app.run("text"),"main","\ue724"),pady=(9,0))
+    buttons(bottom,("Enviar",lambda:app.run("text"),"main","\ue724"),pady=(9,0))
     def submit(event):
         app.run("text")
         return "break"
@@ -181,14 +198,30 @@ def build(app):
     app.chat = editor(chat,3,True)
     timeline(app.chat,app.history[-25:])
 
-    voice = section(1,1)
-    top = heading(voice,"Estúdio de voz","\ue9d9")
-    Button(top,"Salvar WAV",lambda:app.run("save"),"flat","\ue74e",height=28).pack(side="right")
-    Button(top,"Ouvir frase",lambda:app.run("local"),"on","\ue768",height=28).pack(side="right")
+    cue_row = row(mic,pady=(9,3))
+    label(cue_row,"Saída do toque",13,MUTED).pack(side="left")
+    Button(cue_row,"Testar toque",lambda:app.cues.play(True),"on","\ue767",height=30).pack(side="right")
+    devices = outputs()
+    app.cue_device = ttk.Combobox(mic,values=list(devices),state="readonly",width=8,font=font(13))
+    selected = app.agenda.get("cue_output")
+    app.cue_device.set(selected if selected in devices else next(iter(devices)))
+    app.cues.device = devices[app.cue_device.get()]
+    def select_cue(event):
+        app.agenda.set("cue_output",app.cue_device.get())
+        app.cues.close()
+        app.cues.device = devices[app.cue_device.get()]
+        app.cues.play(True)
+    app.cue_device.bind("<<ComboboxSelected>>",select_cue)
+    app.cue_device.pack(fill="x")
+    frame(mic,EDGE,height=1).pack(fill="x",pady=10)
+    voice = mic
+    heading(voice,"Estúdio de voz","\ue9d9")
     names = (*PRESETS,"Clássica")
-    app.buttons = dict(zip(names,buttons(voice,*[(name,lambda n=name:app.choose(n)) for name in names],
-                                        height=32,pady=(11,10),gap=5)))
-    controls = row(voice)
+    for group in (names[:3],names[3:]):
+        presets = buttons(voice,*[(name,lambda n=name:app.choose(n)) for name in group],
+                          height=32,pady=(10,0),gap=6)
+        app.buttons.update(zip(group,presets))
+    controls = row(voice,pady=12)
     def slider(title,lo,hi,unit):
         col = frame(controls)
         col.pack(side="left",fill="x",expand=True,padx=10)
@@ -206,6 +239,9 @@ def build(app):
         return scale
     app.hz = slider("Portadora",60,240," Hz")
     app.mix = slider("Vocoder",0,100,"%")
+    label(voice,"Prévia com o rascunho da conversa ou a última resposta.",13,MUTED).pack(anchor="w")
+    buttons(voice,("Ouvir frase",lambda:app.run("local"),"on","\ue768"),
+            ("Salvar WAV",lambda:app.run("save"),"soft","\ue74e"),pady=(10,0))
     app.choose(app.name)
 
 
@@ -232,6 +268,23 @@ def history_window(app):
     app.transcript = editor(content,4,True)
 
 
+def performance_window(app):
+    existing = getattr(app,"performance_win",None)
+    if existing and existing.winfo_exists():
+        existing.deiconify()
+        existing.lift()
+        return
+    win = app.performance_win = tk.Toplevel(app.root)
+    window(win,"Jarbas   •   Desempenho",460,465,435,420)
+    label(win,"Último pedido",22,INK,True).pack(anchor="w",padx=22,pady=(18,8))
+    box = card(win)
+    box.pack(fill="both",expand=True,padx=20,pady=8)
+    app.performance_text = tk.StringVar(win,value=app.performance)
+    label(box.body,"",15,MINT,True,textvariable=app.performance_text,wraplength=360).pack(anchor="w")
+    label(win,"O primeiro trecho, a resposta pronta e o primeiro áudio são medidos desde o fim da fala ou o envio do texto. As etapas podem ocorrer ao mesmo tempo.",
+          13,MUTED,wraplength=380).pack(anchor="w",padx=22,pady=(4,18))
+
+
 def command_window(app):
     if app.guide is not None and app.guide.winfo_exists():
         app.guide.deiconify()
@@ -239,6 +292,7 @@ def command_window(app):
         return
     win = app.guide = tk.Toplevel(app.root)
     window(win,"Jarbas   •   Comandos",680,600,570,430)
+    Button(win,"Desempenho · F2",app.diagnostics,"on").pack(side="bottom",pady=(0,14))
     label(win,"Comandos",23,INK,True).pack(anchor="w",padx=22,pady=(18,4))
     label(win,"Diga “Jarbas” antes do pedido ou digite na conversa.",14,MUTED).pack(anchor="w",padx=22)
     holder = frame(win)
@@ -250,7 +304,8 @@ def command_window(app):
             "Modo conversa  —  ouve sem o nome até você mudar de modo. A fala detectada é enviada ao Gemini, inclusive em segundo plano.",
             "Conversa curta  —  aguarda por 15 segundos após cada resposta.",
             "Modo espera ou desligar microfone  —  espera “Jarbas” localmente.",
-            "Pare de escutar, desligue ou modo privacidade  —  corta a entrada. Reative pela janela ou bandeja."]),
+            "Pare de escutar ou desligue  —  pausa a conversa até você chamar Jarbas ou Jarbar.",
+            "Modo privacidade ou Ctrl+M  —  corta o microfone. Reative pela janela ou bandeja."]),
         ("Janela e navegação",[
             "Fique em segundo plano  •  Apareça  •  Fechar o programa",
             "Abra o histórico  •  Abrir organizador  •  Abrir integrações",
@@ -259,7 +314,8 @@ def command_window(app):
             "Repita  •  Voz clássica  •  Voz Neon  •  Voz Disco  •  Modo silêncio",
             "Iniciar Pomodoro  •  Timer de 5 minutos  •  Resumo do dia",
             "Status do computador  •  Minhas tarefas  •  Agenda de hoje"]),
-        ("Teclas",["Esc  —  interromper     •     Ctrl+M  —  pausar ou reativar     •     F1  —  comandos"])]:
+        ("Teclas",["Esc  —  interromper     •     Ctrl+M  —  pausar ou reativar     •     F1  —  comandos",
+                   "Ctrl+T  —  mostrar ou ocultar a conversa"])]:
         box.insert("end",title+"\n","title")
         box.insert("end","\n".join(lines)+"\n")
     box.configure(state="disabled")

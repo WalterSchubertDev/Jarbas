@@ -107,8 +107,10 @@ class CommandTests(TestCase):
 
     def test_semantic_variations(self):
         cases = {
-            "privacy":["desligue", "Jarbas, pare de escutar!", "Pode parar de me ouvir, por favor?",
-                       "Jarbas, você poderia interromper a escuta agora?", "Deixe de gravar."],
+            "pause":["desligue", "Jarbas, pare de escutar!", "Pode parar de me ouvir, por favor?",
+                     "Jarbas, você poderia interromper a escuta agora?", "Jarbar, desligue a escuta ativa",
+                     "pausar escuta", "desative o modo conversação"],
+            "privacy":["Deixe de gravar.", "modo privacidade","desligue totalmente o microfone"],
             "wake":["Prefiro que daqui em diante você só responda quando eu chamar pelo seu nome.",
                     "Só me ouça quando eu chamar", "Jarbas, aguarde meu chamado"],
             "hide":["Por favor, minimize para a bandeja"],
@@ -139,7 +141,7 @@ class CommandTests(TestCase):
         h = self.store.load()
         with patch("gemini.api_key",side_effect=AssertionError):
             ask(sample("Jarbas, desligue."),h)
-        self.assertEqual(h.control,"privacy")
+        self.assertEqual(h.control,"pause")
 
     @patch("gemini.api_key",return_value="fake")
     @patch("gemini.client_for")

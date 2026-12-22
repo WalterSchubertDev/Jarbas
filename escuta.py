@@ -11,10 +11,13 @@ import webrtcvad
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
 from voz import ROOT
-from chamado import Matcher, calibrate
+from chamado import Matcher, calibrate, features, distance, extract
+from fala_detectada import SpeechGate
 
 RATE = 16000
 BLOCK = 480
+WAKE_STATUS = "Estou ouvindo • reconheci Jarbas"
+TIMEOUT_STATUS = "Conversa encerrada • aguardando Jarbas"
 MODEL = ROOT / "models/vosk-model-small-pt-0.3"
 
 
@@ -28,8 +31,19 @@ def model():
 
 def calls_jarbas(text):
     words = text.lower().removeprefix("[unk] ").split()
-    return bool(words) and (words[0] == "jarbas" or
-        (words[0] in {"ei", "oi", "olá", "ô", "hey"} and words[1:2] == ["jarbas"]))
+    if words and words[0] in {"ei", "oi", "olá", "ô", "hey"}:
+        words = words[1:]
+    return bool(words) and words[0] in {"jarbas","jarbar"}
+
+
+@lru_cache(maxsize=1)
+def jarbar_reference():
+    # O vocabulário português do Vosk não contém Jarbar. Confira a pronúncia
+    # inteira com uma referência sintética local antes de aceitar o sufixo.
+    from voz import speech
+    rate, audio = speech("Jarbar")
+    pcm = (resample_poly(audio,RATE,rate)*30000).astype("<i2")
+    return extract([features(b) for b in pcm[:len(pcm)//BLOCK*BLOCK].reshape(-1,BLOCK)])
 
 
 class Detector:
@@ -39,7 +53,7 @@ class Detector:
                       "já vamos", "casa", "água", "jogos", "chaves", "janeiro",
                       "jogador", "faz", "mais", "você", "que", "vamos", "dia",
                       "horas", "oi", "bom", "uma", "está", "me", "eu", "o", "a",
-                      "os", "de", "e", "ei", "olá", "já", "basta", "jarra", "jardas"]
+                      "os", "de", "e", "ei", "olá", "já", "basta", "jarra", "jardas", "já bar"]
         self.rec = KaldiRecognizer(model(), RATE, json.dumps(vocabulary, ensure_ascii=False))
         self.count = 0
         self.hits = 0
@@ -48,6 +62,28 @@ class Detector:
         self.matcher = Matcher()
         self.last_text = ""
         self.peak = 0
+        self.onset = []
+        self.alias_match = None
+
+    def called(self,text):
+        if calls_jarbas(text):
+            return True
+        words = text.removeprefix("[unk] ").split()
+        if words and words[0] in {"ei","oi","olá","já"}:
+            words = words[1:]
+        if words[:1]!=["bar"]:
+            return False
+        if self.alias_match is None:
+            try:
+                ref = jarbar_reference()
+                vectors = np.array([features(b)[1] for b in self.onset])
+                self.alias_match = any(
+                    distance(ref,vectors[end-width:end]) < .29
+                    for ratio in (1,.85,1.15,.72) for width in [round(len(ref)*ratio)]
+                    for end in range(width,len(vectors)+1,2))
+            except (ValueError,RuntimeError,OSError,ImportError):
+                self.alias_match = False
+        return self.alias_match
 
     def boost(self, block):
         samples = np.frombuffer(block, "<i2").astype("f")
@@ -66,16 +102,28 @@ class Detector:
             if not talking:
                 self.lead.append(block)
                 return False
+            self.onset = list(self.lead)
+            self.alias_match = None
             for frame in self.lead:
                 self.rec.AcceptWaveform(frame)
             self.lead.clear()
         self.active = 40 if talking else self.active - 1
+        if len(self.onset)<55:
+            self.onset.append(block)
         hit = self.decode(block)
         if not self.active:
             final = json.loads(self.rec.FinalResult()).get("text","")
             if final:
                 self.last_text = final
-                hit = hit or calls_jarbas(final)
+                hit = hit or self.called(final)
+            # Um nome isolado às vezes não chega a formar uma palavra no Vosk.
+            # Exija correspondência acústica mais estrita que a do sufixo "bar".
+            if not hit and self.last_text in ("","vai","já","bar","[unk]") and self.count<85:
+                try:
+                    sample = extract([features(b) for b in self.onset])
+                    hit = distance(jarbar_reference(),sample)<.19
+                except (ValueError,RuntimeError,OSError,ImportError):
+                    pass
             self.rec.Reset()
             self.hits = self.count = 0
         return hit
@@ -95,58 +143,97 @@ class Detector:
             self.hits = self.count = 0
         if text:
             self.last_text = text
-        self.hits = self.hits + 1 if calls_jarbas(text) else 0
+        self.hits = self.hits + 1 if self.called(text) else 0
         return self.hits >= 3 or (end and self.hits > 0)
 
 
-def capture(blocks, detector, status, follow=False):
+def silence_limit(spoken, hesitant):
+    """Blocos de 30 ms desde a última fala detectada pelo VAD."""
+    if hesitant or spoken >= 140:
+        return 26
+    return 13 if spoken <= 40 else 18
+
+
+def capture(blocks, detector, status, follow=False, optional_wake=None, endpoint=None, gate=None):
     """Retorna áudio após ativação ou None em cancelamento/silêncio."""
     vad = webrtcvad.Vad(1 if detector else 2)
+    gate = gate or SpeechGate()
     before = deque(maxlen=42)
     recording = detector is None
     frames = []
     quiet = elapsed = spoken = 0
+    waiting_voice = deque(maxlen=10)
+    cue_until = 0
+    hesitant = False
     status("Escuta contínua • diga “modo espera” para terminar" if follow=="continuous" else
            "Conversa ativa • fale sem chamar Jarbas" if follow else
            "Fale agora…" if recording else "À escuta • diga “Jarbas” e faça seu pedido")
     for block in blocks:
-        talking = vad.is_speech(block, RATE)
+        raw = vad.is_speech(block, RATE)
+        probability = gate.feed(block)
+        talking = probability>=.65 or (raw and probability>=.30)
         if not recording:
             before.append(block)
-            if not detector.accept(block, talking):
+            # O Vosk precisa do ataque da primeira sílaba. Valide com o Silero
+            # só depois do reconhecimento, sem atrasar a entrada do detector.
+            if not detector.accept(block, raw) or not gate.heard:
                 continue
             # Recupera o nome e o começo do pedido já falado durante a detecção.
             frames = list(before)
             recording = True
-            status("Estou ouvindo • reconheci Jarbas")
+            status(WAKE_STATUS)
+            cue_until = 10
             continue
+        # Na conversa aberta, dizer o nome é opcional. Só procure no início
+        # do pedido, sem exigir a palavra para começar a gravar.
+        if optional_wake is not None and optional_wake.accept(block, raw) and gate.heard:
+            optional_wake = None
+            status(WAKE_STATUS)
+            quiet = spoken = 0
+            cue_until = (elapsed if frames else 0) + 10
+            if not frames:
+                frames = list(before)
+                frames.append(block)
+                elapsed = 0
+                continue
         if follow and not frames:
-            if not talking:
+            elapsed += 1
+            waiting_voice.append(talking)
+            if sum(waiting_voice)<6 or not gate.speaking:
                 before.append(block)
-                elapsed += 1
                 if elapsed >= 500 and follow != "continuous":
+                    status(TIMEOUT_STATUS)
                     return None
                 continue
-            frames = list(before)[-10:]
+            spoken = sum(waiting_voice)-1
+            frames = list(before)[-16:]
             if follow == "continuous":
                 status("Estou ouvindo • conversa contínua")
             elapsed = 0
         frames.append(block)
         elapsed += 1
-        if talking:
+        if elapsed >= 65:
+            optional_wake = None
+        # Preserve as primeiras amostras, mas o toque de ativação não conta como fala.
+        if talking and elapsed > cue_until and (gate.speaking or spoken):
+            if spoken and quiet >= 8:
+                hesitant = True
             quiet = 0
             spoken += 1
         else:
             quiet += 1
 
         # Aguarda mais tempo quando houve apenas o chamado.
-        if detector is None and spoken < 6 and elapsed >= 200:
+        if not cue_until and spoken < 6 and elapsed >= 200:
             return None
-        if (spoken >= 6 and quiet >= 32) or (detector and quiet >= 72) or elapsed >= 1200:
-            if detector is None and spoken < 6:
+        if ((spoken >= 6 and quiet >= silence_limit(spoken,hesitant))
+                or (cue_until and quiet >= 72) or elapsed >= 1200):
+            if not cue_until and spoken < 6:
                 return None
-            if quiet:
-                frames = frames[:-max(1, quiet - 6)]
+            if endpoint:
+                endpoint(monotonic(),quiet*BLOCK/RATE)
+            if quiet > 6:
+                frames = frames[:-(quiet - 6)]
             return np.frombuffer(b"".join(frames), "<i2").astype("f") / 32768
     return None
 
@@ -204,10 +291,12 @@ class VoiceMeter:
         return peak, sum(self.recent) >= 4
 
 
-def listen(stop, status, automatic=True, follow=False, device=None, meter=None, test=False, train=False):
+def listen(stop, status, automatic=True, follow=False, device=None, meter=None, test=False, train=False, endpoint=None):
     detector = Detector() if not train and (automatic or test) else None
+    optional_wake = Detector() if follow and detector is None and not train else None
     if stop.is_set():
         return None
+    gate = None if train or test else SpeechGate()
     stream, size, channels = open_input(device)
     with stream:
         def blocks():
@@ -229,14 +318,15 @@ def listen(stop, status, automatic=True, follow=False, device=None, meter=None, 
                 if indicator:
                     indicator.sample(block)
                     if count % 3 == 0:
-                        meter(indicator.read())
+                        peak,voice = indicator.read()
+                        meter((peak,voice and (gate is None or gate.speaking)))
                 if overflow and count % 33 == 0:
                     status("Microfone sobrecarregado • verifique a carga do computador")
                 yield block
         if train:
             return calibrate(blocks(),status)
         if not test:
-            return capture(blocks(), detector, status, follow)
+            return capture(blocks(), detector, status, follow, optional_wake,endpoint,gate)
         status("Teste local • diga “Jarbas” e aguarde até 8 segundos.")
         vad = webrtcvad.Vad(1)
         speech_frames = 0
@@ -244,6 +334,7 @@ def listen(stop, status, automatic=True, follow=False, device=None, meter=None, 
             talking = vad.is_speech(block, RATE)
             speech_frames += int(talking)
             if detector.accept(block, talking):
+                status(WAKE_STATUS)
                 return "Microfone OK • reconheci “Jarbas”. Teste encerrado."
             if i >= 266:
                 break
